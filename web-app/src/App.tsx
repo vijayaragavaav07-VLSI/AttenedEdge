@@ -22,9 +22,11 @@ import { isSupabaseConfigured, supabase } from "./services/supabaseClient";
 
 export const AppContent: React.FC = () => {
   const [user, setUser] = useState<{ id: string; email: string; fullName: string; role: string; isDemo?: boolean } | null>(() => {
+    if (isSupabaseConfigured) return null;
     const saved = localStorage.getItem("attendedge_user");
     return saved ? JSON.parse(saved) : { id: "faculty-default", email: "faculty-vlsi@rmkcet.ac.in", fullName: "Faculty", role: "faculty", isDemo: true };
   });
+  const [authReady, setAuthReady] = useState<boolean>(!isSupabaseConfigured);
 
   const [students, setStudents] = useState<Student[]>([]);
   const [semester, setSemester] = useState<Semester | null>(null);
@@ -36,22 +38,70 @@ export const AppContent: React.FC = () => {
   const location = useLocation();
 
   useEffect(() => {
-    loadInitialData();
+    let subscription: { unsubscribe: () => void } | null = null;
+
+    if (isSupabaseConfigured) {
+      localStorage.removeItem("attendedge_user");
+      supabase.auth.getSession().then(({ data: { session } }) => {
+        if (session?.user) {
+          setUser({
+            id: session.user.id,
+            email: session.user.email || "",
+            fullName: session.user.user_metadata?.full_name || "Faculty",
+            role: "faculty",
+            isDemo: false,
+          });
+          loadInitialData();
+        } else {
+          setUser(null);
+        }
+        setAuthReady(true);
+      });
+
+      const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
+        if (session?.user) {
+          setUser({
+            id: session.user.id,
+            email: session.user.email || "",
+            fullName: session.user.user_metadata?.full_name || "Faculty",
+            role: "faculty",
+            isDemo: false,
+          });
+        } else {
+          setUser(null);
+          setStudents([]);
+        }
+      });
+      subscription = authListener.subscription;
+    } else {
+      loadInitialData();
+    }
 
     // Clock interval
     const timer = setInterval(() => {
       setClockTime(attendanceService.getCurrentTimeString());
     }, 1000);
 
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      subscription?.unsubscribe();
+    };
   }, []);
 
   const loadInitialData = async () => {
-    const sem = await semesterService.getCurrentSemester();
-    setSemester(sem);
+    try {
+      const sem = await semesterService.getCurrentSemester();
+      setSemester(sem);
+    } catch (err: any) {
+      addToast(err?.message || "Failed to load semester configuration.", "bad");
+    }
 
-    const stus = await studentService.getStudents();
-    setStudents(stus);
+    try {
+      const stus = await studentService.getStudents();
+      setStudents(stus);
+    } catch (err: any) {
+      addToast(err?.message || "Failed to load students from Supabase.", "bad");
+    }
   };
 
   const addToast = (message: string, type: "ok" | "warn" | "bad" | "info" = "info") => {
@@ -62,9 +112,12 @@ export const AppContent: React.FC = () => {
     }, 4500);
   };
 
-  const handleLoginSuccess = (loggedInUser: any) => {
+  const handleLoginSuccess = async (loggedInUser: any) => {
     setUser(loggedInUser);
-    localStorage.setItem("attendedge_user", JSON.stringify(loggedInUser));
+    if (!isSupabaseConfigured) {
+      localStorage.setItem("attendedge_user", JSON.stringify(loggedInUser));
+    }
+    await loadInitialData();
   };
 
   const handleLogout = async () => {
@@ -72,9 +125,14 @@ export const AppContent: React.FC = () => {
       await supabase.auth.signOut();
     }
     setUser(null);
+    setStudents([]);
     localStorage.removeItem("attendedge_user");
     addToast("You have been logged out.", "info");
   };
+
+  if (!authReady) {
+    return null;
+  }
 
   if (!user) {
     return <LoginPage onLoginSuccess={handleLoginSuccess} onToast={addToast} />;

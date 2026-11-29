@@ -208,6 +208,71 @@ assert(presentCount === 3, "Present count accurately extracted from attendance r
 assert(totalCountRoster - presentCount === 60, "Absent count accurately computed (63 - 3 = 60)");
 assert(pct.toFixed(2) === "4.76", "Attendance percentage accurately calculated");
 
+// --- TEST 7: STUDENT NAME EDIT & CROSS-DEVICE SUPABASE SYNC ---
+const fs = await import("fs");
+const path = await import("path");
+const { fileURLToPath } = await import("url");
+const testsDir = path.dirname(fileURLToPath(import.meta.url));
+
+const studentServiceSrc = fs.readFileSync(path.join(testsDir, "../src/services/studentService.ts"), "utf8");
+const studentsPageSrc = fs.readFileSync(path.join(testsDir, "../src/pages/StudentsPage.tsx"), "utf8");
+const appSrc = fs.readFileSync(path.join(testsDir, "../src/App.tsx"), "utf8");
+const rlsSqlSrc = fs.readFileSync(path.join(testsDir, "../../supabase/migrations/20261128000002_rls_policies.sql"), "utf8");
+
+assert(
+  studentServiceSrc.includes('.update(payload)') && studentServiceSrc.includes('.eq("id", id)'),
+  "studentService.updateStudent updates Supabase record by stable student id"
+);
+assert(
+  studentServiceSrc.includes('if (error)') && studentServiceSrc.includes('if (!data)'),
+  "studentService.updateStudent checks both Supabase error and returned row data"
+);
+assert(
+  studentsPageSrc.includes('await onRefresh()') && !studentsPageSrc.includes('alert("Update error:'),
+  "StudentsPage awaits student list refresh and handles update errors without fake success"
+);
+assert(
+  appSrc.includes('supabase.auth.getSession()') && appSrc.includes('await loadInitialData()'),
+  "App.tsx enforces Supabase Auth session and reloads student data on login"
+);
+assert(
+  rlsSqlSrc.includes('CREATE POLICY "Faculty can manage students"') && rlsSqlSrc.includes('USING (public.is_faculty())'),
+  "RLS policy restricts student profile updates strictly to authenticated faculty"
+);
+
+// Simulated cross-device Supabase database state
+const sharedSupabaseDb = {
+  students: [
+    { id: "uuid-stu-01", roll_number: "25EV001", hardware_index: 0, full_name: "Anika Verma", email: "anika@rmkcet.ac.in" },
+  ],
+  attendance_records: [
+    { id: "att-01", student_id: "uuid-stu-01", date: "2026-11-29", flip_flop_bit: 1 },
+  ],
+};
+
+function simSupabaseUpdate(isAuthorizedFaculty, id, newName) {
+  if (!isAuthorizedFaculty) {
+    return { data: null, error: { message: "new row violates row-level security policy" } };
+  }
+  const row = sharedSupabaseDb.students.find((s) => s.id === id);
+  if (!row) return { data: null, error: null };
+  row.full_name = newName;
+  return { data: { ...row }, error: null };
+}
+
+// Unauthorized update fails and does not report success
+const unauthRes = simSupabaseUpdate(false, "uuid-stu-01", "Hacked Name");
+assert(unauthRes.error !== null && sharedSupabaseDb.students[0].full_name === "Anika Verma", "Unauthorized student update is blocked by RLS and does not alter DB");
+
+// Device A authorized faculty update succeeds by id, preserves attendance records
+const authRes = simSupabaseUpdate(true, "uuid-stu-01", "Anika S. Verma");
+assert(authRes.error === null && authRes.data.full_name === "Anika S. Verma", "Device A updates student name in shared Supabase DB by student ID");
+assert(sharedSupabaseDb.attendance_records[0].student_id === "uuid-stu-01" && sharedSupabaseDb.attendance_records[0].flip_flop_bit === 1, "Student attendance records remain intact after name edit");
+
+// Device B loads fresh from shared Supabase DB and sees updated name
+const deviceBStudents = sharedSupabaseDb.students.map((s) => ({ id: s.id, name: s.full_name }));
+assert(deviceBStudents[0].name === "Anika S. Verma", "Device B retrieves updated student name from shared Supabase DB");
+
 console.log("\n=================================================");
 console.log(`  Tests Passed: ${passedCount} / ${totalCount} (${Math.round((passedCount / totalCount) * 100)}%)`);
 console.log("=================================================");

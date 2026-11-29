@@ -33,36 +33,38 @@ export function generateDefault63Students(): Student[] {
 
 const LOCAL_STUDENTS_KEY = "attendedge_students_v2";
 
+function mapDbStudent(d: any): Student {
+  return {
+    id: d.id,
+    rollNumber: d.roll_number,
+    hardwareIndex: d.hardware_index,
+    name: d.full_name,
+    email: d.email,
+    department: d.department,
+    classSection: d.class_section,
+    semester: d.current_semester,
+    academicYear: d.academic_year || "2026-27",
+    gender: d.gender,
+    residence: d.residence_type,
+    isActive: d.is_active,
+    createdAt: d.created_at,
+    updatedAt: d.updated_at,
+  };
+}
+
 export const studentService = {
   async getStudents(): Promise<Student[]> {
     if (isSupabaseConfigured) {
-      try {
-        const { data, error } = await supabase
-          .from("students")
-          .select("*")
-          .order("hardware_index", { ascending: true });
+      const { data, error } = await supabase
+        .from("students")
+        .select("*")
+        .order("hardware_index", { ascending: true });
 
-        if (!error && data && data.length > 0) {
-          return data.map((d: any) => ({
-            id: d.id,
-            rollNumber: d.roll_number,
-            hardwareIndex: d.hardware_index,
-            name: d.full_name,
-            email: d.email,
-            department: d.department,
-            classSection: d.class_section,
-            semester: d.current_semester,
-            academicYear: d.academic_year || "2026-27",
-            gender: d.gender,
-            residence: d.residence_type,
-            isActive: d.is_active,
-            createdAt: d.created_at,
-            updatedAt: d.updated_at,
-          }));
-        }
-      } catch (e) {
-        console.warn("Supabase fetch students error, fallback to local:", e);
+      if (error) {
+        throw new Error(`Failed to load students from Supabase: ${error.message}`);
       }
+
+      return (data || []).map(mapDbStudent);
     }
 
     const saved = localStorage.getItem(LOCAL_STUDENTS_KEY);
@@ -98,6 +100,34 @@ export const studentService = {
       throw new Error("FPGA 64-bit register capacity reached. Maximum 63 students allowed.");
     }
 
+    if (isSupabaseConfigured) {
+      const { data, error } = await supabase
+        .from("students")
+        .insert({
+          roll_number: student.rollNumber,
+          hardware_index: nextIndex,
+          full_name: student.name,
+          email: student.email,
+          department: student.department,
+          class_section: student.classSection,
+          current_semester: student.semester,
+          gender: student.gender,
+          residence_type: student.residence,
+          is_active: true,
+        })
+        .select()
+        .single();
+
+      if (error) {
+        throw new Error(`Failed to create student in Supabase: ${error.message}`);
+      }
+      if (!data) {
+        throw new Error("Student creation returned no data from Supabase.");
+      }
+
+      return mapDbStudent(data);
+    }
+
     const newStudent: Student = {
       ...student,
       id: "stu-" + Math.random().toString(36).substring(2, 9),
@@ -109,30 +139,42 @@ export const studentService = {
 
     const updated = [...list, newStudent];
     localStorage.setItem(LOCAL_STUDENTS_KEY, JSON.stringify(updated));
-
-    if (isSupabaseConfigured) {
-      try {
-        await supabase.from("students").insert({
-          roll_number: newStudent.rollNumber,
-          hardware_index: newStudent.hardwareIndex,
-          full_name: newStudent.name,
-          email: newStudent.email,
-          department: newStudent.department,
-          class_section: newStudent.classSection,
-          current_semester: newStudent.semester,
-          gender: newStudent.gender,
-          residence_type: newStudent.residence,
-          is_active: true,
-        });
-      } catch (e) {
-        console.error("Supabase insert student error:", e);
-      }
-    }
-
     return newStudent;
   },
 
   async updateStudent(id: string, updates: Partial<Student>): Promise<Student> {
+    if (isSupabaseConfigured) {
+      const payload: Record<string, any> = {
+        updated_at: new Date().toISOString(),
+      };
+      if (updates.name !== undefined) payload.full_name = updates.name;
+      if (updates.email !== undefined) payload.email = updates.email;
+      if (updates.department !== undefined) payload.department = updates.department;
+      if (updates.classSection !== undefined) payload.class_section = updates.classSection;
+      if (updates.semester !== undefined) payload.current_semester = updates.semester;
+      if (updates.gender !== undefined) payload.gender = updates.gender;
+      if (updates.residence !== undefined) payload.residence_type = updates.residence;
+      if (updates.isActive !== undefined) payload.is_active = updates.isActive;
+
+      const { data, error } = await supabase
+        .from("students")
+        .update(payload)
+        .eq("id", id)
+        .select()
+        .maybeSingle();
+
+      if (error) {
+        throw new Error(`Failed to update student in Supabase: ${error.message}`);
+      }
+      if (!data) {
+        throw new Error(
+          "Student update was denied or no matching record was found in Supabase. Ensure you are signed in as authorized faculty."
+        );
+      }
+
+      return mapDbStudent(data);
+    }
+
     const list = await this.getStudents();
     const idx = list.findIndex((s) => s.id === id || s.rollNumber === id);
     if (idx < 0) throw new Error("Student not found.");
@@ -140,44 +182,21 @@ export const studentService = {
     const updated = { ...list[idx], ...updates, updatedAt: new Date().toISOString() };
     list[idx] = updated;
     localStorage.setItem(LOCAL_STUDENTS_KEY, JSON.stringify(list));
-
-    if (isSupabaseConfigured) {
-      try {
-        await supabase
-          .from("students")
-          .update({
-            full_name: updated.name,
-            email: updated.email,
-            department: updated.department,
-            class_section: updated.classSection,
-            current_semester: updated.semester,
-            gender: updated.gender,
-            residence_type: updated.residence,
-            is_active: updated.isActive,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", updated.id);
-      } catch (e) {
-        console.error("Supabase update student error:", e);
-      }
-    }
-
     return updated;
   },
 
   async deleteStudent(id: string): Promise<boolean> {
+    if (isSupabaseConfigured) {
+      const { error } = await supabase.from("students").delete().eq("id", id);
+      if (error) {
+        throw new Error(`Failed to delete student in Supabase: ${error.message}`);
+      }
+      return true;
+    }
+
     const list = await this.getStudents();
     const filtered = list.filter((s) => s.id !== id && s.rollNumber !== id);
     localStorage.setItem(LOCAL_STUDENTS_KEY, JSON.stringify(filtered));
-
-    if (isSupabaseConfigured) {
-      try {
-        await supabase.from("students").delete().eq("id", id);
-      } catch (e) {
-        console.error("Supabase delete student error:", e);
-      }
-    }
-
     return true;
   },
 

@@ -6,7 +6,7 @@ import { Modal } from "../components/Modal";
 
 interface StudentsPageProps {
   students: Student[];
-  onRefresh: () => void;
+  onRefresh: () => Promise<void> | void;
   onToast: (msg: string, type: "ok" | "warn" | "bad" | "info") => void;
 }
 
@@ -30,6 +30,8 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
   const [newGender, setNewGender] = useState<"Boy" | "Girl">("Boy");
   const [newRes, setNewRes] = useState<"Hosteller" | "Day Scholar">("Day Scholar");
   const [formErr, setFormErr] = useState("");
+  const [editErr, setEditErr] = useState("");
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
 
   const filtered = students.filter((s) => {
     if (residenceFilter !== "all" && s.residence !== residenceFilter) return false;
@@ -68,30 +70,43 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
 
   const handleUpdateStudent = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedStudent) return;
+    if (!selectedStudent || isSavingEdit) return;
+    setEditErr("");
+    setIsSavingEdit(true);
     try {
       await studentService.updateStudent(selectedStudent.id, {
-        name: selectedStudent.name,
-        email: selectedStudent.email,
-        department: selectedStudent.department,
-        classSection: selectedStudent.classSection,
+        name: selectedStudent.name.trim(),
+        email: selectedStudent.email.trim(),
+        department: selectedStudent.department.trim(),
+        classSection: selectedStudent.classSection.trim(),
         gender: selectedStudent.gender,
         residence: selectedStudent.residence,
       });
+      const updatedRoll = selectedStudent.rollNumber;
+      await onRefresh();
       setSelectedStudent(null);
-      onRefresh();
-      onToast(`Student ${selectedStudent.rollNumber} updated successfully.`, "ok");
+      onToast(`Student ${updatedRoll} updated successfully.`, "ok");
     } catch (err: any) {
-      alert("Update error: " + err.message);
+      const msg = err?.message || "Failed to update student.";
+      setEditErr(msg);
+      onToast(msg, "bad");
+    } finally {
+      setIsSavingEdit(false);
     }
   };
 
   const handleDeleteStudent = async (id: string, roll: string) => {
     if (confirm(`Remove student ${roll} from the active roster?`)) {
-      await studentService.deleteStudent(id);
-      setSelectedStudent(null);
-      onRefresh();
-      onToast(`Student ${roll} removed from roster.`, "info");
+      try {
+        await studentService.deleteStudent(id);
+        setSelectedStudent(null);
+        await onRefresh();
+        onToast(`Student ${roll} removed from roster.`, "info");
+      } catch (err: any) {
+        const msg = err?.message || "Failed to delete student.";
+        setEditErr(msg);
+        onToast(msg, "bad");
+      }
     }
   };
 
@@ -214,7 +229,7 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                   <button
                     className="th-btn"
                     style={{ fontWeight: 600 }}
-                    onClick={() => setSelectedStudent(s)}
+                    onClick={() => { setEditErr(""); setSelectedStudent({ ...s }); }}
                   >
                     {s.name}
                   </button>
@@ -237,13 +252,20 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
                 <td>
                   <button
                     className="btn btn-sm"
-                    onClick={() => setSelectedStudent(s)}
+                    onClick={() => { setEditErr(""); setSelectedStudent({ ...s }); }}
                   >
                     <Edit size={14} /> Edit
                   </button>
                 </td>
               </tr>
             ))}
+            {filtered.length === 0 && (
+              <tr>
+                <td colSpan={10} style={{ textAlign: "center", padding: "24px", color: "var(--muted)" }}>
+                  No student records found.
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
@@ -431,19 +453,22 @@ export const StudentsPage: React.FC<StudentsPageProps> = ({
               </div>
             </div>
 
+            {editErr && <div className="err" style={{ marginTop: "10px" }}>{editErr}</div>}
+
             <div className="dlg-actions">
               <button
                 type="button"
                 className="btn btn-danger"
+                disabled={isSavingEdit}
                 onClick={() => handleDeleteStudent(selectedStudent.id, selectedStudent.rollNumber)}
               >
                 <Trash2 size={16} /> Delete
               </button>
-              <button type="button" className="btn" onClick={() => setSelectedStudent(null)}>
+              <button type="button" className="btn" disabled={isSavingEdit} onClick={() => setSelectedStudent(null)}>
                 Cancel
               </button>
-              <button className="btn btn-primary" type="submit">
-                Save Changes
+              <button className="btn btn-primary" type="submit" disabled={isSavingEdit}>
+                {isSavingEdit ? "Saving..." : "Save Changes"}
               </button>
             </div>
           </form>
