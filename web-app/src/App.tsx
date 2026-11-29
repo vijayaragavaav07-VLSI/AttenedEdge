@@ -37,6 +37,15 @@ export const AppContent: React.FC = () => {
 
   const location = useLocation();
 
+  // Close sidebar on Escape key
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && isNavOpen) setIsNavOpen(false);
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [isNavOpen]);
+
   useEffect(() => {
     let subscription: { unsubscribe: () => void } | null = null;
 
@@ -161,6 +170,7 @@ export const AppContent: React.FC = () => {
         onLogout={handleLogout}
         userEmail={user.email}
         isSupabaseAuth={!user.isDemo && isSupabaseConfigured}
+        onClose={() => setIsNavOpen(false)}
       />
 
       <div className="scrim" onClick={() => setIsNavOpen(false)}></div>

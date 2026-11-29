@@ -17,9 +17,10 @@ interface SidebarProps {
   onLogout: () => void;
   userEmail: string;
   isSupabaseAuth: boolean;
+  onClose?: () => void;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({ onLogout, userEmail, isSupabaseAuth }) => {
+export const Sidebar: React.FC<SidebarProps> = ({ onLogout, userEmail, isSupabaseAuth, onClose }) => {
   const navItems = [
     { to: "/overview", label: "Overview", icon: LayoutDashboard },
     { to: "/daily", label: "Daily Attendance", icon: CalendarCheck },
@@ -56,6 +57,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onLogout, userEmail, isSupabas
               key={item.to}
               to={item.to}
               className={({ isActive }) => (isActive ? "active" : "")}
+              onClick={onClose}
             >
               <Icon size={19} />
               <span>{item.label}</span>

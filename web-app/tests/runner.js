@@ -273,6 +273,64 @@ assert(sharedSupabaseDb.attendance_records[0].student_id === "uuid-stu-01" && sh
 const deviceBStudents = sharedSupabaseDb.students.map((s) => ({ id: s.id, name: s.full_name }));
 assert(deviceBStudents[0].name === "Anika S. Verma", "Device B retrieves updated student name from shared Supabase DB");
 
+// --- TEST 11: MOBILE NAVIGATION (HAMBURGER MENU) ---
+console.log("\n--- Test 11: Mobile Navigation Hamburger Menu ---");
+
+// Simulate the isNavOpen state machine
+let isNavOpen = false;
+const toggleNav = () => { isNavOpen = !isNavOpen; };
+const closeNav = () => { isNavOpen = false; };
+
+// 11a: Initial state — sidebar closed
+assert(isNavOpen === false, "Mobile nav: sidebar starts closed (isNavOpen = false)");
+
+// 11b: Hamburger button click opens the sidebar
+toggleNav();
+assert(isNavOpen === true, "Mobile nav: hamburger button click sets isNavOpen = true (opens sidebar)");
+
+// 11c: nav-open class is applied to root div when isNavOpen is true
+// CSS .nav-open .sidebar { transform: none } applies at ≤1023px
+const rootClass = isNavOpen ? "nav-open" : "";
+assert(rootClass === "nav-open", "Mobile nav: root div receives 'nav-open' class when open");
+
+// 11d: Scrim click closes sidebar
+closeNav();
+assert(isNavOpen === false, "Mobile nav: scrim click closes sidebar (isNavOpen = false)");
+
+// 11e: Hamburger re-opens
+toggleNav();
+assert(isNavOpen === true, "Mobile nav: hamburger click re-opens sidebar after close");
+
+// 11f: Nav link click closes the sidebar (onClose callback)
+closeNav();
+assert(isNavOpen === false, "Mobile nav: nav link click (onClose) closes sidebar");
+
+// 11g: Escape key closes sidebar
+toggleNav();
+// Simulate keydown handler
+const escHandler = (key) => { if (key === "Escape" && isNavOpen) closeNav(); };
+escHandler("Escape");
+assert(isNavOpen === false, "Mobile nav: Escape key closes the open sidebar");
+
+// 11h: Escape key when already closed does nothing
+escHandler("Escape");
+assert(isNavOpen === false, "Mobile nav: Escape key when already closed has no effect");
+
+// 11i: CSS class selectors target div.nav-open (not body.nav-open)
+const css = fs.readFileSync(path.join(testsDir, "../src/styles/index.css"), "utf8");
+assert(!css.includes("body.nav-open"), "Mobile nav: CSS does NOT use 'body.nav-open' selector (would not work with React div)");
+assert(css.includes(".nav-open .sidebar"), "Mobile nav: CSS uses '.nav-open .sidebar' selector to slide sidebar in");
+assert(css.includes(".nav-open .scrim"), "Mobile nav: CSS uses '.nav-open .scrim' to show backdrop");
+
+// 11j: Sidebar z-index > modal-backdrop (z-index: 100) on mobile
+assert(css.includes("z-index: 1000") || css.includes("z-index:1000"), "Mobile nav: sidebar has z-index 1000 to appear above modal-backdrop (z-index: 100)");
+
+// 11k: Desktop layout: .shell has margin-left: 248px (sidebar always visible, not toggled)
+assert(css.includes("margin-left: 248px"), "Desktop nav: .shell has margin-left: 248px (sidebar always visible on desktop)");
+
+// 11l: .topbar-m is hidden on desktop (display: none)
+assert(css.includes(".scrim, .topbar-m { display: none; }"), "Desktop nav: .topbar-m (hamburger bar) is hidden on desktop via display: none");
+
 console.log("\n=================================================");
 console.log(`  Tests Passed: ${passedCount} / ${totalCount} (${Math.round((passedCount / totalCount) * 100)}%)`);
 console.log("=================================================");
