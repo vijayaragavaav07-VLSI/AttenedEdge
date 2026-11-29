@@ -1,10 +1,8 @@
 [build]
   base = "web-app"
   command = "npm run build"
-  publish = "web-app/dist"
-
-[build.environment]
-  NODE_VERSION = "26"
+  publish = "dist"
+  functions = "netlify/functions"
 
 [[redirects]]
   from = "/*"
