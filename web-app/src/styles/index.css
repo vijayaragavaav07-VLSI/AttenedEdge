@@ -333,6 +333,173 @@ main { padding: 0 32px 48px; max-width: 1280px; }
 .badge.info { background: var(--primary-soft); color: var(--primary-dark); }
 .badge.muted { background: #efece6; color: var(--muted); }
 
+/* Dashboard Roster Preview & Lists */
+.list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fcfbf9;
+  overflow: hidden;
+}
+.list > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  background: #fff;
+}
+.list > div:last-child { border-bottom: 0; }
+
+.roster-head {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px 8px;
+}
+.roster-col-name { display: none; }
+.roster-col-status { text-align: right; display: flex; justify-content: flex-end; }
+.roster-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+  overflow: hidden;
+}
+.roster-row {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  transition: background .12s ease;
+}
+.roster-row:last-child { border-bottom: 0; }
+.roster-row:hover { background: #fcfbf8; }
+.roll-chip {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  padding: 3px 8px;
+  white-space: nowrap;
+}
+.roster-name {
+  display: none;
+  font-weight: 500;
+  font-size: 14px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.roster-cat { display: flex; align-items: center; min-width: 0; }
+.badge-compact {
+  padding: 3px 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.status-badge {
+  min-width: 88px;
+  justify-content: center;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+@media (min-width: 520px) {
+  .roster-head,
+  .roster-row {
+    grid-template-columns: 88px minmax(0, 1fr) 104px 98px;
+    gap: 12px;
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+  .roster-col-name,
+  .roster-name {
+    display: block;
+  }
+}
+
+/* Daily Attendance Preview Chart */
+.chart-wrap {
+  width: 100%;
+  overflow: hidden;
+  background: #fcfbf9;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 10px 6px;
+}
+.chart {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.c-grid {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+.c-axis-line {
+  stroke: var(--line-strong);
+  stroke-width: 1;
+}
+.c-axis {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  fill: var(--muted);
+}
+.c-target {
+  stroke: var(--warn);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+  opacity: 0.75;
+}
+.c-bar {
+  fill: var(--primary);
+  transition: opacity .15s ease;
+}
+.c-bar:hover { opacity: 0.85; }
+.c-bar.low { fill: var(--warn); }
+.c-val {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  fill: var(--ink);
+}
+.chart-empty {
+  padding: 32px 18px;
+}
+
+@media (max-width: 400px) {
+  .roster-head,
+  .roster-row {
+    gap: 6px;
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+  .roll-chip {
+    font-size: 11.5px;
+    padding: 2px 6px;
+  }
+  .badge-compact {
+    font-size: 11px;
+    padding: 2px 7px;
+  }
+  .status-badge {
+    min-width: 76px;
+    font-size: 11px;
+    padding: 3px 7px;
+  }
+}
+
 /* Tables */
 .tbl-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
 table { border-collapse: collapse; width: 100%; font-size: 14px; }

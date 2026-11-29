@@ -331,6 +331,66 @@ assert(css.includes("margin-left: 248px"), "Desktop nav: .shell has margin-left:
 // 11l: .topbar-m is hidden on desktop (display: none)
 assert(css.includes(".scrim, .topbar-m { display: none; }"), "Desktop nav: .topbar-m (hamburger bar) is hidden on desktop via display: none");
 
+// --- TEST 12: DYNAMIC IST GREETING & DASHBOARD UI/UX ---
+console.log("\n--- Test 12: Dynamic IST Greeting & Dashboard UI/UX ---");
+
+const greetingModule = await import("../src/utils/greeting.ts");
+const { getIstHour, getGreetingForIstHour, getDashboardGreeting } = greetingModule;
+
+// 12a-d: Greeting rules across all 4 IST time bands using fixed UTC instants converted to Asia/Kolkata (+05:30)
+// 05:00 AM IST = 23:30 UTC (prev day); 09:30 AM IST = 04:00 UTC
+assert(
+  getDashboardGreeting("Faculty", new Date("2026-11-29T04:00:00Z")) === "Good morning, Faculty",
+  "Greeting: 09:30 IST returns 'Good morning, Faculty'"
+);
+// 12:00 PM IST = 06:30 UTC; 02:00 PM IST = 08:30 UTC
+assert(
+  getDashboardGreeting("Faculty", new Date("2026-11-29T08:30:00Z")) === "Good afternoon, Faculty",
+  "Greeting: 14:00 IST returns 'Good afternoon, Faculty'"
+);
+// 05:00 PM IST = 11:30 UTC; 07:00 PM IST = 13:30 UTC
+assert(
+  getDashboardGreeting("Faculty", new Date("2026-11-29T13:30:00Z")) === "Good evening, Faculty",
+  "Greeting: 19:00 IST returns 'Good evening, Faculty'"
+);
+// 09:00 PM IST = 15:30 UTC; 11:30 PM IST = 18:00 UTC; 02:00 AM IST = 20:30 UTC (prev day)
+assert(
+  getDashboardGreeting("Faculty", new Date("2026-11-29T15:30:00Z")) === "Good night, Faculty",
+  "Greeting: 21:00 IST returns 'Good night, Faculty'"
+);
+assert(
+  getDashboardGreeting("Faculty", new Date("2026-11-28T20:30:00Z")) === "Good night, Faculty",
+  "Greeting: 02:00 IST returns 'Good night, Faculty'"
+);
+
+// 12e: Boundary checks for Asia/Kolkata hours
+assert(getGreetingForIstHour(4) === "Good night" && getGreetingForIstHour(5) === "Good morning", "Greeting boundary: 04:59 -> Good night, 05:00 -> Good morning");
+assert(getGreetingForIstHour(11) === "Good morning" && getGreetingForIstHour(12) === "Good afternoon", "Greeting boundary: 11:59 -> Good morning, 12:00 -> Good afternoon");
+assert(getGreetingForIstHour(16) === "Good afternoon" && getGreetingForIstHour(17) === "Good evening", "Greeting boundary: 16:59 -> Good afternoon, 17:00 -> Good evening");
+assert(getGreetingForIstHour(20) === "Good evening" && getGreetingForIstHour(21) === "Good night", "Greeting boundary: 20:59 -> Good evening, 21:00 -> Good night");
+
+// 12f: Uses Asia/Kolkata regardless of UTC/other timezone offset (e.g. 23:30 UTC is 05:00 IST next day)
+assert(getIstHour(new Date("2026-11-29T23:30:00Z")) === 5, "Greeting timezone: 23:30 UTC maps to 05:00 Asia/Kolkata");
+
+// 12g: Integrates custom faculty name cleanly
+assert(
+  getDashboardGreeting("Dr. Rao", new Date("2026-11-29T13:30:00Z")) === "Good evening, Dr. Rao",
+  "Greeting: preserves faculty display name when provided"
+);
+
+// 12h: App.tsx updates greeting dynamically via interval without page reload and does not hardcode 'Good morning, Faculty'
+const updatedAppSrc = fs.readFileSync(path.join(testsDir, "../src/App.tsx"), "utf8");
+assert(!updatedAppSrc.includes('overview: "Good morning, Faculty"'), "App.tsx: no longer hardcodes 'Good morning, Faculty'");
+assert(updatedAppSrc.includes("getDashboardGreeting(user.fullName, currentTime)"), "App.tsx: computes overview greeting dynamically from user.fullName and currentTime");
+assert(updatedAppSrc.includes("setCurrentTime(new Date())"), "App.tsx: updates currentTime on timer interval so greeting updates without page reload");
+
+// 12i: OverviewPage roster & chart UI/UX checks
+const overviewSrc = fs.readFileSync(path.join(testsDir, "../src/pages/OverviewPage.tsx"), "utf8");
+assert(overviewSrc.includes("roster-row") && overviewSrc.includes("roll-chip") && overviewSrc.includes("status-badge"), "OverviewPage: uses structured roster-row, roll-chip, and status-badge layout");
+assert(overviewSrc.includes("hasChartData") && overviewSrc.includes("chart-empty"), "OverviewPage: renders meaningful empty state when chart attendance data is unavailable");
+assert(overviewSrc.includes("c-target") && overviewSrc.includes("c-grid") && overviewSrc.includes("c-bar"), "OverviewPage: renders chart gridlines, target line, and data bars when real data is available");
+assert(css.includes(".roster-row") && css.includes(".chart-wrap") && css.includes(".c-grid") && css.includes(".c-bar"), "index.css: defines styles for .roster-row, .chart-wrap, .c-grid, and .c-bar");
+
 console.log("\n=================================================");
 console.log(`  Tests Passed: ${passedCount} / ${totalCount} (${Math.round((passedCount / totalCount) * 100)}%)`);
 console.log("=================================================");

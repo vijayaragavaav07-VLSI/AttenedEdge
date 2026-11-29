@@ -89,6 +89,26 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
     .filter((d) => d.isWorking && d.date <= selectedDate)
     .slice(-14);
 
+  const targetPct = semester?.attendanceTarget || 75;
+  const chartData = recentWorkingDays.map((d) => {
+    const isCurrent = d.date === selectedDate;
+    const pct = isCurrent ? Number(attendancePct) : 0;
+    return { date: d.date, pct };
+  });
+  const hasChartData = chartData.length > 0 && chartData.some((d) => d.pct > 0);
+
+  // Chart geometry (viewBox 0 0 640 220)
+  const plotLeft = 46;
+  const plotRight = 626;
+  const plotTop = 18;
+  const plotBottom = 186;
+  const plotWidth = plotRight - plotLeft;
+  const plotHeight = plotBottom - plotTop;
+  const targetY = plotBottom - (targetPct / 100) * plotHeight;
+  const slotWidth = chartData.length > 0 ? plotWidth / chartData.length : plotWidth;
+  const barWidth = Math.min(34, Math.max(14, slotWidth * 0.58));
+  const labelStep = chartData.length > 8 ? 2 : 1;
+
   return (
     <>
       <div className="grid kpis">
@@ -141,30 +161,46 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                 View all {totalStudents}
               </Link>
             </div>
-            <div className="row spread label" style={{ paddingBottom: "6px" }}>
-              <span>Roll number</span>
-              <span>Status</span>
-            </div>
-            <div className="list">
-              {students.slice(0, 6).map((s) => {
-                const isPresent = Boolean(records[s.rollNumber]);
-                return (
-                  <div key={s.rollNumber}>
-                    <span className="row" style={{ gap: "8px" }}>
-                      <span className="rollc">{s.rollNumber}</span>
-                      <span className={`badge ${s.residence === "Hosteller" ? "info" : "muted"}`}>
-                        {s.residence}
-                      </span>
-                    </span>
-                    <span className={`badge ${isPresent ? "ok" : "warn"}`}>
-                      {isPresent ? "Present · 1" : "Absent · 0"}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-            <p className="muted small" style={{ marginTop: "10px" }}>
-              Showing a sample of the 63-student roster mapped to FPGA registers.
+            {students.length > 0 ? (
+              <>
+                <div className="roster-head label">
+                  <span>Roll No.</span>
+                  <span className="roster-col-name">Student</span>
+                  <span>Category</span>
+                  <span className="roster-col-status">Status</span>
+                </div>
+                <div className="roster-list">
+                  {students.slice(0, 6).map((s) => {
+                    const isPresent = Boolean(records[s.rollNumber]);
+                    return (
+                      <div className="roster-row" key={s.rollNumber}>
+                        <span className="roll-chip">{s.rollNumber}</span>
+                        <span className="roster-name" title={s.name}>
+                          {s.name}
+                        </span>
+                        <span className="roster-cat">
+                          <span className={`badge badge-compact ${s.residence === "Hosteller" ? "info" : "muted"}`}>
+                            {s.residence}
+                          </span>
+                        </span>
+                        <span className="roster-col-status">
+                          <span className={`badge status-badge ${isPresent ? "ok" : "warn"}`}>
+                            {isPresent ? "Present · 1" : "Absent · 0"}
+                          </span>
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            ) : (
+              <div className="empty">
+                <b>No students loaded</b>
+                Student roster will appear here once synced.
+              </div>
+            )}
+            <p className="muted small" style={{ marginTop: "12px" }}>
+              Showing a sample of the {totalStudents}-student roster mapped to FPGA registers.
             </p>
           </section>
 
@@ -175,54 +211,72 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                 Last {recentWorkingDays.length || 0} working days
               </span>
             </div>
-            {/* SVG Chart matching the prototype */}
-            <svg
-              className="chart"
-              viewBox="0 0 640 200"
-              role="img"
-              aria-label="Daily attendance percentage for recent working days"
-            >
-              <line className="c-grid" x1="36" x2="632" y1="174" y2="174"></line>
-              <text className="c-axis" x="30" y="177" textAnchor="end">0</text>
-              <line className="c-grid" x1="36" x2="632" y1="133" y2="133"></line>
-              <text className="c-axis" x="30" y="136" textAnchor="end">25</text>
-              <line className="c-grid" x1="36" x2="632" y1="92" y2="92"></line>
-              <text className="c-axis" x="30" y="95" textAnchor="end">50</text>
-              <line className="c-grid" x1="36" x2="632" y1="51" y2="51"></line>
-              <text className="c-axis" x="30" y="54" textAnchor="end">75</text>
-              <line className="c-grid" x1="36" x2="632" y1="10" y2="10"></line>
-              <text className="c-axis" x="30" y="13" textAnchor="end">100</text>
+            {hasChartData ? (
+              <div className="chart-wrap">
+                <svg
+                  className="chart"
+                  viewBox="0 0 640 220"
+                  role="img"
+                  aria-label="Daily attendance percentage for recent working days"
+                >
+                  {[0, 25, 50, 75, 100].map((tick) => {
+                    const y = plotBottom - (tick / 100) * plotHeight;
+                    return (
+                      <g key={tick}>
+                        <line className="c-grid" x1={plotLeft} x2={plotRight} y1={y} y2={y} />
+                        <text className="c-axis" x={plotLeft - 8} y={y + 4} textAnchor="end">
+                          {tick}%
+                        </text>
+                      </g>
+                    );
+                  })}
+                  <line className="c-axis-line" x1={plotLeft} x2={plotLeft} y1={plotTop} y2={plotBottom} />
+                  <line className="c-target" x1={plotLeft} x2={plotRight} y1={targetY} y2={targetY} />
 
-              {recentWorkingDays.map((d, idx) => {
-                const x = 44.1 + idx * 42.5;
-                const isCurrent = d.date === selectedDate;
-                const pct = isCurrent ? Number(attendancePct) : 0;
-                const barHeight = (pct / 100) * 164;
-                const y = 174 - barHeight;
+                  {chartData.map((d, idx) => {
+                    const x = plotLeft + idx * slotWidth + (slotWidth - barWidth) / 2;
+                    const barHeight = Math.max(0, (d.pct / 100) * plotHeight);
+                    const y = plotBottom - barHeight;
 
-                return (
-                  <g key={d.date}>
-                    <rect
-                      className={`c-bar ${pct < 75 ? "low" : ""}`}
-                      x={x}
-                      y={y}
-                      width="26.4"
-                      height={barHeight}
-                      rx="3"
-                    >
-                      <title>{`${d.date}: ${pct}%`}</title>
-                    </rect>
-                    {idx % 2 === 0 && (
-                      <text className="c-axis" x={x + 13} y="192" textAnchor="middle">
-                        {d.date.slice(5)}
-                      </text>
-                    )}
-                  </g>
-                );
-              })}
-            </svg>
-            <p className="muted tiny" style={{ marginTop: "6px" }}>
-              Bars in amber are below the {semester?.attendanceTarget || 75}% target.
+                    return (
+                      <g key={d.date}>
+                        {barHeight > 0 && (
+                          <>
+                            <rect
+                              className={`c-bar ${d.pct < targetPct ? "low" : ""}`}
+                              x={x}
+                              y={y}
+                              width={barWidth}
+                              height={barHeight}
+                              rx="4"
+                            >
+                              <title>{`${d.date}: ${d.pct}%`}</title>
+                            </rect>
+                            <text className="c-val" x={x + barWidth / 2} y={Math.max(plotTop + 10, y - 5)} textAnchor="middle">
+                              {Math.round(d.pct)}%
+                            </text>
+                          </>
+                        )}
+                        {idx % labelStep === 0 && (
+                          <text className="c-axis" x={x + barWidth / 2} y={plotBottom + 18} textAnchor="middle">
+                            {d.date.slice(5)}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  })}
+                </svg>
+              </div>
+            ) : (
+              <div className="empty chart-empty">
+                <b>No attendance data available yet</b>
+                {recentWorkingDays.length === 0
+                  ? "No working days scheduled on or before the selected date."
+                  : `No attendance scans recorded for the ${recentWorkingDays.length} working day${recentWorkingDays.length === 1 ? "" : "s"} in this preview.`}
+              </div>
+            )}
+            <p className="muted tiny" style={{ marginTop: "8px" }}>
+              Dashed line marks the {targetPct}% target; bars in amber are below target.
             </p>
           </section>
         </div>

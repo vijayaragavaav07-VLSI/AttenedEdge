@@ -19,6 +19,7 @@ import { studentService } from "./services/studentService";
 import { semesterService } from "./services/semesterService";
 import { attendanceService } from "./services/attendanceService";
 import { isSupabaseConfigured, supabase } from "./services/supabaseClient";
+import { getDashboardGreeting } from "./utils/greeting";
 
 export const AppContent: React.FC = () => {
   const [user, setUser] = useState<{ id: string; email: string; fullName: string; role: string; isDemo?: boolean } | null>(() => {
@@ -33,6 +34,7 @@ export const AppContent: React.FC = () => {
   const [selectedDate, setSelectedDate] = useState<string>(attendanceService.getTodayString());
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [clockTime, setClockTime] = useState<string>(attendanceService.getCurrentTimeString());
+  const [currentTime, setCurrentTime] = useState<Date>(() => new Date());
   const [isNavOpen, setIsNavOpen] = useState(false);
 
   const location = useLocation();
@@ -86,9 +88,10 @@ export const AppContent: React.FC = () => {
       loadInitialData();
     }
 
-    // Clock interval
+    // Clock interval (also drives dynamic IST greeting without page reloads)
     const timer = setInterval(() => {
       setClockTime(attendanceService.getCurrentTimeString());
+      setCurrentTime(new Date());
     }, 1000);
 
     return () => {
@@ -149,8 +152,9 @@ export const AppContent: React.FC = () => {
 
   // Determine current page title
   const path = location.pathname.replace(/^\//, "") || "overview";
+  const overviewGreeting = getDashboardGreeting(user.fullName, currentTime);
   const titles: Record<string, string> = {
-    overview: "Good morning, Faculty",
+    overview: overviewGreeting,
     daily: "Daily Attendance",
     students: "Student Roster",
     weekly: "Weekly Reports",
@@ -160,7 +164,7 @@ export const AppContent: React.FC = () => {
     device: "Device Status",
     settings: "Settings",
   };
-  const pageTitle = titles[path] || "Good morning, Faculty";
+  const pageTitle = titles[path] || overviewGreeting;
 
   return (
     <div className={isNavOpen ? "nav-open" : ""}>
