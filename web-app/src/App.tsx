@@ -12,6 +12,7 @@ import { MonthlyPerformancePage } from "./pages/MonthlyPerformancePage";
 import { SemesterAnalyticsPage } from "./pages/SemesterAnalyticsPage";
 import { PdfReportsPage } from "./pages/PdfReportsPage";
 import { DeviceStatusPage } from "./pages/DeviceStatusPage";
+import { BarcodeScanningPage } from "./pages/BarcodeScanningPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { LoginPage } from "./pages/LoginPage";
 import { Student, Semester } from "./types";
@@ -161,6 +162,7 @@ export const AppContent: React.FC = () => {
     monthly: "Monthly Performance",
     semester: "Semester Analytics",
     pdf: "PDF Reports",
+    barcode: "Barcode Scanning",
     device: "Device Status",
     settings: "Settings",
   };
@@ -291,6 +293,10 @@ export const AppContent: React.FC = () => {
                   onToast={addToast}
                 />
               }
+            />
+            <Route
+              path="/barcode"
+              element={<BarcodeScanningPage onToast={addToast} />}
             />
             <Route
               path="/device"

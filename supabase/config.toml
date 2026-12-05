@@ -28,3 +28,9 @@ verify_jwt = false
 
 [functions.manage-calendar]
 verify_jwt = true
+
+[functions.ingest-barcode-scan]
+verify_jwt = false
+
+[functions.approve-barcode-scan]
+verify_jwt = true

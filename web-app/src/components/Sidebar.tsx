@@ -9,6 +9,7 @@ import {
   GraduationCap,
   FileText,
   Cpu,
+  ScanBarcode,
   Settings as SettingsIcon,
   LogOut,
 } from "lucide-react";
@@ -29,6 +30,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ onLogout, userEmail, isSupabas
     { to: "/monthly", label: "Monthly Performance", icon: BarChart3 },
     { to: "/semester", label: "Semester Analytics", icon: GraduationCap },
     { to: "/pdf", label: "PDF Reports", icon: FileText },
+    { to: "/barcode", label: "Barcode Scanning", icon: ScanBarcode },
     { to: "/device", label: "Device Status", icon: Cpu },
     { to: "/settings", label: "Settings", icon: SettingsIcon },
   ];

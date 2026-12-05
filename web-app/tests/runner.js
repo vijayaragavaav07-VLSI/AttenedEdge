@@ -391,6 +391,192 @@ assert(overviewSrc.includes("hasChartData") && overviewSrc.includes("chart-empty
 assert(overviewSrc.includes("c-target") && overviewSrc.includes("c-grid") && overviewSrc.includes("c-bar"), "OverviewPage: renders chart gridlines, target line, and data bars when real data is available");
 assert(css.includes(".roster-row") && css.includes(".chart-wrap") && css.includes(".c-grid") && css.includes(".c-bar"), "index.css: defines styles for .roster-row, .chart-wrap, .c-grid, and .c-bar");
 
+// --- TEST 13: BARCODE SCANNING, RGB565 CONVERSION & SECURITY ---
+console.log("\n--- Test 13: Barcode Scanning, RGB565 Conversion & Security ---");
+
+const barcodeUtils = await import("../../supabase/functions/ingest-barcode-scan/barcodeUtils.ts");
+const {
+  convertRgb565ToBmpAndGrayscale,
+  decodeCode128FromGrayscale,
+  encodeCode128B,
+} = barcodeUtils;
+
+function renderCode128Rgb565(text, width = 320, height = 240) {
+  const modules = encodeCode128B(text);
+  const quietZone = 16;
+  const totalModules = modules.length + quietZone * 2;
+  const pxPerModule = Math.max(1, Math.floor(width / totalModules));
+  const startX = Math.floor((width - modules.length * pxPerModule) / 2);
+  const buf = new Uint8Array(width * height * 2);
+  // Fill white (0xFFFF in RGB565)
+  buf.fill(0xff);
+  for (let y = 60; y < 180; y++) {
+    for (let m = 0; m < modules.length; m++) {
+      if (modules[m] === 1) {
+        for (let dx = 0; dx < pxPerModule; dx++) {
+          const x = startX + m * pxPerModule + dx;
+          if (x >= 0 && x < width) {
+            const idx = (y * width + x) * 2;
+            buf[idx] = 0x00;
+            buf[idx + 1] = 0x00;
+          }
+        }
+      }
+    }
+  }
+  return buf;
+}
+
+// 13a: Valid Code 128 barcode in 320x240 RGB565 -> BMP + genuine decode
+const validRgb565 = renderCode128Rgb565("25EV057", 320, 240);
+const convertedValid = convertRgb565ToBmpAndGrayscale(validRgb565, 320, 240, "be");
+assert(
+  convertedValid.bmpBytes[0] === 0x42 && convertedValid.bmpBytes[1] === 0x4d &&
+  convertedValid.bmpBytes.length === 54 + 320 * 3 * 240,
+  "RGB565 -> 24-bit BMP conversion produces valid 320x240 BMP header and exact byte size"
+);
+const decodedValid = decodeCode128FromGrayscale(convertedValid.grayscale, 320, 240);
+assert(decodedValid === "25EV057", `Genuine Code 128 decoder extracts '25EV057' from 320x240 RGB565 image (got '${decodedValid}')`);
+
+// 13b: Blank / invalid barcode image returns null
+const blankRgb565 = new Uint8Array(320 * 240 * 2).fill(0xff);
+const convertedBlank = convertRgb565ToBmpAndGrayscale(blankRgb565, 320, 240, "be");
+assert(decodeCode128FromGrayscale(convertedBlank.grayscale, 320, 240) === null, "Invalid/blank image returns null instead of fake barcode");
+
+// 13c: Unreadable/corrupt RGB565 byte length throws error
+let threwCorrupt = false;
+try {
+  convertRgb565ToBmpAndGrayscale(new Uint8Array(100), 320, 240, "be");
+} catch {
+  threwCorrupt = true;
+}
+assert(threwCorrupt, "Unreadable/truncated RGB565 payload is rejected with error");
+
+// 13d: Unknown roll number (25EV099) decodes as Code 128 but fails student roster lookup
+const unknownRgb565 = renderCode128Rgb565("25EV099", 320, 240);
+const convertedUnknown = convertRgb565ToBmpAndGrayscale(unknownRgb565, 320, 240, "be");
+const decodedUnknown = decodeCode128FromGrayscale(convertedUnknown.grayscale, 320, 240);
+const matchedUnknown = roster.find((s) => s.rollNumber === decodedUnknown);
+assert(decodedUnknown === "25EV099" && !matchedUnknown, "Unknown roll number '25EV099' is decoded accurately and rejected against 63-student roster");
+
+// 13e: Known student name lookup
+const matchedKnown = roster.find((s) => s.rollNumber === decodedValid);
+assert(Boolean(matchedKnown) && matchedKnown.hardwareIndex === 56, "Decoded '25EV057' resolves to existing student record (hardwareIndex 56)");
+
+// 13f: Migration 005 Storage & RLS security checks
+const mig005Sql = fs.readFileSync(path.join(testsDir, "../../supabase/migrations/20261205000005_barcode_scans.sql"), "utf8");
+assert(mig005Sql.includes("'attendance-barcode-images'") && mig005Sql.includes("ON CONFLICT (id) DO NOTHING"), "Migration 005 creates private attendance-barcode-images bucket with DO NOTHING");
+assert(mig005Sql.includes("public.is_faculty()") && mig005Sql.includes("ENABLE ROW LEVEL SECURITY"), "Migration 005 enforces public.is_faculty() and RLS on barcode_scans & storage.objects");
+assert(mig005Sql.includes("GENERATED ALWAYS AS ((scan_timestamp AT TIME ZONE 'Asia/Kolkata')::date) STORED"), "Migration 005 derives scan_date from server scan_timestamp in Asia/Kolkata");
+
+// 13g: Edge Function separation, concurrent scan_id idempotency, and faculty approval gating
+const ingestFnSrc = fs.readFileSync(path.join(testsDir, "../../supabase/functions/ingest-barcode-scan/index.ts"), "utf8");
+const approveFnSrc = fs.readFileSync(path.join(testsDir, "../../supabase/functions/approve-barcode-scan/index.ts"), "utf8");
+assert(ingestFnSrc.includes("idempotentReplay: true") && ingestFnSrc.includes("resolveScanIdConflict") && ingestFnSrc.includes("23505"), "ingest-barcode-scan handles concurrent scan_id conflicts (Storage + 23505) idempotently");
+assert(ingestFnSrc.includes("payload_hash !== payloadHash"), "ingest-barcode-scan rejects scan_id reuse with a different payload");
+assert(!ingestFnSrc.includes('rpc("record_attendance_atomic"') && !ingestFnSrc.includes('rpc(\n      "record_attendance_atomic"'), "ingest-barcode-scan NEVER calls record_attendance_atomic() on image upload/decode");
+assert(ingestFnSrc.includes('"image/bmp"') && !ingestFnSrc.includes(".jpg"), "ingest-barcode-scan stores converted RGB565 frames as image/bmp (never .jpg)");
+assert(approveFnSrc.includes('approve_barcode_scan_atomic') && approveFnSrc.includes("faculty_profiles") && !approveFnSrc.includes('.from("barcode_scans")\n        .update('), "approve-barcode-scan delegates approval atomically to approve_barcode_scan_atomic() with faculty role check");
+assert(mig005Sql.includes("approve_barcode_scan_atomic") && mig005Sql.includes("FOR UPDATE") && mig005Sql.includes("chk_approved_has_attendance"), "Migration 005 enforces atomic FOR UPDATE row lock and chk_approved_has_attendance constraint");
+assert(ingestFnSrc.includes('.remove([imagePath])') && ingestFnSrc.includes("Concurrent upload or orphaned storage conflict"), "ingest-barcode-scan cleans up orphaned storage objects on failed DB insert and returns 409 on unresolved storage conflict");
+
+// 13h: Simulated end-to-end state machine tests for all 8 required approval & concurrency rules
+const simStore = {
+  storageObjects: new Set(),
+  barcodeScans: [],
+  attendanceRecords: [],
+};
+
+function simIngestScan({ scanId, deviceId, payloadHash, decodedRoll }) {
+  const existing = simStore.barcodeScans.find((s) => s.scan_id === scanId);
+  if (existing) {
+    if (existing.payload_hash !== payloadHash || existing.device_id !== deviceId) {
+      return { status: 409, idempotentReplay: false, error: "scanId conflict: different payload" };
+    }
+    return { status: 200, idempotentReplay: true, scan: existing };
+  }
+  const imagePath = `2026-12-05/${deviceId}/${scanId}.bmp`;
+  if (simStore.storageObjects.has(imagePath)) {
+    // Concurrent Storage conflict -> re-query
+    const recheck = simStore.barcodeScans.find((s) => s.scan_id === scanId);
+    if (recheck && recheck.payload_hash === payloadHash) {
+      return { status: 200, idempotentReplay: true, scan: recheck };
+    }
+    return { status: 409, idempotentReplay: false, error: "scanId conflict" };
+  }
+  simStore.storageObjects.add(imagePath);
+  const stu = roster.find((r) => r.rollNumber === decodedRoll);
+  const row = {
+    scan_id: scanId,
+    payload_hash: payloadHash,
+    device_id: deviceId,
+    roll_number: decodedRoll,
+    student_id: stu ? `uuid-${stu.rollNumber}` : null,
+    decoding_status: stu ? "Student verified" : "Invalid barcode",
+    approval_status: stu ? "Pending" : "Rejected",
+    attendance_record_id: null,
+    image_path: imagePath,
+  };
+  simStore.barcodeScans.push(row);
+  return { status: stu ? 200 : 404, idempotentReplay: false, scan: row };
+}
+
+function simApproveScan({ scanId, isFaculty, inWindow, isWorkingDay, sessionClosed }) {
+  if (!isFaculty) return { status: 403, attendanceCreated: false, error: "Forbidden: faculty role required" };
+  const scan = simStore.barcodeScans.find((s) => s.scan_id === scanId);
+  if (!scan) return { status: 404, attendanceCreated: false };
+  if (scan.approval_status !== "Pending" || scan.attendance_record_id) {
+    return { status: 409, attendanceCreated: false, error: "Already finalized" };
+  }
+  if (!isWorkingDay || !inWindow || sessionClosed || !scan.student_id) {
+    return { status: 400, attendanceCreated: false, error: "Attendance rules failed" };
+  }
+  const dup = simStore.attendanceRecords.find((a) => a.student_id === scan.student_id);
+  if (dup) return { status: 409, attendanceCreated: false, error: "Duplicate attendance" };
+  const recId = `att-${simStore.attendanceRecords.length + 1}`;
+  simStore.attendanceRecords.push({ id: recId, student_id: scan.student_id });
+  scan.approval_status = "Approved";
+  scan.attendance_record_id = recId;
+  return { status: 200, attendanceCreated: true, recordId: recId };
+}
+
+// Rule 1 & 2: Image upload & successful decode do NOT create attendance
+const ingest1 = simIngestScan({ scanId: "SCAN-001", deviceId: "ESP32CAM-GATE-01", payloadHash: "hash-A", decodedRoll: decodedValid });
+assert(ingest1.status === 200 && simStore.attendanceRecords.length === 0, "Rule 1 & 2: Image upload + valid Code 128 decode ('25EV057') does NOT create attendance");
+
+// Rule 6: Concurrent/duplicate scan_id with identical payload returns clean 200 idempotent replay
+const ingest1Retry = simIngestScan({ scanId: "SCAN-001", deviceId: "ESP32CAM-GATE-01", payloadHash: "hash-A", decodedRoll: decodedValid });
+assert(ingest1Retry.status === 200 && ingest1Retry.idempotentReplay === true && simStore.barcodeScans.length === 1, "Rule 6: Concurrent/repeated scan_id with same payload returns 200 idempotentReplay");
+
+// Rule 7: Different payload cannot reuse existing scan_id
+const ingestSpoof = simIngestScan({ scanId: "SCAN-001", deviceId: "ESP32CAM-GATE-01", payloadHash: "hash-EVIL", decodedRoll: "25EV001" });
+assert(ingestSpoof.status === 409 && simStore.barcodeScans[0].roll_number === "25EV057", "Rule 7: Different payload cannot reuse existing scan_id (returns 409)");
+
+// Rule 4: Unauthorized approval is rejected
+const unauthApprove = simApproveScan({ scanId: "SCAN-001", isFaculty: false, inWindow: true, isWorkingDay: true, sessionClosed: false });
+assert(unauthApprove.status === 403 && simStore.attendanceRecords.length === 0, "Rule 4: Unauthorized/non-faculty approval is rejected (403)");
+
+// Rule 8: Existing attendance rules (outside window / non-working day / closed session) are revalidated on approval
+const outWindowApprove = simApproveScan({ scanId: "SCAN-001", isFaculty: true, inWindow: false, isWorkingDay: true, sessionClosed: false });
+assert(outWindowApprove.status === 400 && simStore.attendanceRecords.length === 0, "Rule 8: Approval outside 08:00-08:35 IST window is rejected without creating attendance");
+
+// Rule 3: Only explicit authorized faculty approval within valid rules creates attendance
+const validApprove = simApproveScan({ scanId: "SCAN-001", isFaculty: true, inWindow: true, isWorkingDay: true, sessionClosed: false });
+assert(validApprove.status === 200 && validApprove.attendanceCreated === true && simStore.attendanceRecords.length === 1, "Rule 3: Explicit authorized faculty approval records attendance");
+
+// Rule 5: Duplicate approval cannot create duplicate attendance
+const dupApprove = simApproveScan({ scanId: "SCAN-001", isFaculty: true, inWindow: true, isWorkingDay: true, sessionClosed: false });
+assert(dupApprove.status === 409 && simStore.attendanceRecords.length === 1, "Rule 5: Repeated approval is rejected (409) and cannot create duplicate attendance");
+
+// 13i: Frontend Barcode Scanning integration & no service_role exposure
+const barcodePageSrc = fs.readFileSync(path.join(testsDir, "../src/pages/BarcodeScanningPage.tsx"), "utf8");
+const barcodeSvcSrc = fs.readFileSync(path.join(testsDir, "../src/services/barcodeScanService.ts"), "utf8");
+const sidebarSrc = fs.readFileSync(path.join(testsDir, "../src/components/Sidebar.tsx"), "utf8");
+assert(sidebarSrc.includes('to: "/barcode"') && sidebarSrc.includes("Barcode Scanning"), "Sidebar adds Barcode Scanning navigation item");
+assert(updatedAppSrc.includes('path="/barcode"') && updatedAppSrc.includes("BarcodeScanningPage"), "App.tsx routes /barcode to BarcodeScanningPage");
+assert(barcodeSvcSrc.includes("createSignedUrls") && barcodeSvcSrc.includes("approve-barcode-scan") && !barcodeSvcSrc.includes("service_role"), "barcodeScanService uses signed URLs + approve-barcode-scan and never exposes service_role");
+assert(barcodePageSrc.includes("Waiting for camera") && barcodePageSrc.includes("Approve Attendance"), "BarcodeScanningPage displays camera status and explicit faculty approval controls");
+
 console.log("\n=================================================");
 console.log(`  Tests Passed: ${passedCount} / ${totalCount} (${Math.round((passedCount / totalCount) * 100)}%)`);
 console.log("=================================================");

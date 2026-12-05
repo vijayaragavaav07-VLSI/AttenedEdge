@@ -103,6 +103,38 @@ export interface HardwareDevice {
   errorMessage?: string;
 }
 
+export type BarcodeDecodingStatus =
+  | "Waiting for camera"
+  | "Image received"
+  | "Barcode detected"
+  | "Student verified"
+  | "Invalid barcode"
+  | "Duplicate scan"
+  | "Processing failed";
+
+export interface BarcodeScanRecord {
+  id: string;
+  scanId: string;
+  studentId?: string | null;
+  rollNumber?: string | null;
+  studentName?: string | null;
+  imagePath: string;
+  signedImageUrl?: string | null;
+  scanDate: string;
+  scanTime: string;
+  scanTimestamp: string;
+  barcodeFormat: string;
+  decodingStatus: BarcodeDecodingStatus;
+  deviceId: string;
+  processingStatus: string;
+  approvalStatus: "Pending" | "Approved" | "Rejected";
+  approvedByEmail?: string | null;
+  approvedAt?: string | null;
+  approvalNote?: string | null;
+  attendanceRecordId?: string | null;
+  errorMessage?: string | null;
+}
+
 export interface UserProfile {
   id: string;
   email: string;
