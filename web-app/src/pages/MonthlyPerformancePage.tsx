@@ -1,6 +1,8 @@
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Download, FileText } from "lucide-react";
-import { Semester, Student } from "../types";
+import { Semester, Student, AttendanceRecord } from "../types";
+import { attendanceService } from "../services/attendanceService";
+import { calendarService } from "../services/calendarService";
 import { pdfReportService } from "../services/pdfReportService";
 
 interface MonthlyPerformancePageProps {
@@ -14,8 +16,12 @@ export const MonthlyPerformancePage: React.FC<MonthlyPerformancePageProps> = ({
   students,
   onToast,
 }) => {
-  const [selectedMonth, setSelectedMonth] = useState(11); // November
-  const [selectedYear, setSelectedYear] = useState(2026);
+  const todayParts = attendanceService.getTodayString().split("-").map(Number);
+  const [selectedMonth, setSelectedMonth] = useState<number>(todayParts[1] || 12);
+  const [selectedYear, setSelectedYear] = useState<number>(todayParts[0] || 2026);
+  const [workingDates, setWorkingDates] = useState<string[]>([]);
+  const [recordsByDate, setRecordsByDate] = useState<Record<string, Record<string, AttendanceRecord>>>({});
+  const [loading, setLoading] = useState<boolean>(true);
 
   const months = [
     { num: 1, name: "January" },
@@ -32,21 +38,128 @@ export const MonthlyPerformancePage: React.FC<MonthlyPerformancePageProps> = ({
     { num: 12, name: "December" },
   ];
 
-  // Estimated working days for the selected month
-  const workingDaysInMonth = 22;
-  const classAvg = 81.4;
-  const belowTargetCount = 3;
+  const loadMonthData = async () => {
+    setLoading(true);
+    try {
+      const mm = String(selectedMonth).padStart(2, "0");
+      const lastDay = new Date(selectedYear, selectedMonth, 0).getDate();
+      const monthStart = `${selectedYear}-${mm}-01`;
+      const monthEnd = `${selectedYear}-${mm}-${String(lastDay).padStart(2, "0")}`;
+
+      let workDates: string[] = [];
+      if (semester) {
+        const calDays = await calendarService.getCalendarDays(semester.id);
+        workDates = calDays
+          .filter((d) => d.date >= monthStart && d.date <= monthEnd && d.isWorking)
+          .map((d) => d.date)
+          .sort();
+      }
+
+      // If calendar has no rows for the selected month, fall back to Mon-Fri working days
+      if (workDates.length === 0) {
+        for (let day = 1; day <= lastDay; day++) {
+          const d = new Date(selectedYear, selectedMonth - 1, day);
+          const dow = d.getDay();
+          if (dow !== 0 && dow !== 6) {
+            workDates.push(`${selectedYear}-${mm}-${String(day).padStart(2, "0")}`);
+          }
+        }
+      }
+
+      const rangeRecords = await attendanceService.getRecordsForDateRange(monthStart, monthEnd);
+      setWorkingDates(workDates);
+      setRecordsByDate(rangeRecords);
+    } catch (err: any) {
+      onToast(err?.message || "Failed to load monthly attendance data.", "bad");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadMonthData();
+    const onUpdated = () => loadMonthData();
+    window.addEventListener("attendedge-attendance-updated", onUpdated);
+    return () => window.removeEventListener("attendedge-attendance-updated", onUpdated);
+  }, [selectedMonth, selectedYear, semester]);
+
+  const totalStudents = students.length || 63;
+  const targetPct = semester?.attendanceTarget || 75;
+
+  const dailySeries = useMemo(() => {
+    const todayStr = attendanceService.getTodayString();
+    // Include working days up to today (or all working days in past/future months)
+    const activeDates = workingDates.filter((d) => d <= todayStr || Object.keys(recordsByDate[d] || {}).length > 0);
+    const datesToPlot = activeDates.length > 0 ? activeDates : workingDates;
+
+    return datesToPlot.map((date) => {
+      const present = Object.keys(recordsByDate[date] || {}).length;
+      const pct = totalStudents > 0 ? Number(((present / totalStudents) * 100).toFixed(1)) : 0;
+      return { date, present, pct };
+    });
+  }, [workingDates, recordsByDate, totalStudents]);
+
+  const workingDaysInMonth = dailySeries.length;
+
+  const classAvg = useMemo(() => {
+    if (dailySeries.length === 0) return 0;
+    const sum = dailySeries.reduce((acc, d) => acc + d.pct, 0);
+    return Number((sum / dailySeries.length).toFixed(1));
+  }, [dailySeries]);
+
+  const studentStats = useMemo(() => {
+    return students.map((s) => {
+      let presentDays = 0;
+      for (const d of dailySeries) {
+        if (recordsByDate[d.date]?.[s.rollNumber]) {
+          presentDays++;
+        }
+      }
+      const pct = workingDaysInMonth > 0 ? Number(((presentDays / workingDaysInMonth) * 100).toFixed(1)) : 0;
+      return { student: s, presentDays, pct };
+    });
+  }, [students, dailySeries, recordsByDate, workingDaysInMonth]);
+
+  const belowTargetCount = useMemo(
+    () => studentStats.filter((st) => st.pct < targetPct).length,
+    [studentStats, targetPct]
+  );
+
+  // Wave chart geometry (viewBox 0 0 640 210)
+  const plotLeft = 44;
+  const plotRight = 624;
+  const plotTop = 16;
+  const plotBottom = 176;
+  const plotHeight = plotBottom - plotTop;
+  const plotWidth = plotRight - plotLeft;
+  const targetY = plotBottom - (targetPct / 100) * plotHeight;
+
+  const points = dailySeries.map((d, idx) => {
+    const x =
+      dailySeries.length <= 1
+        ? plotLeft + plotWidth / 2
+        : plotLeft + (idx / (dailySeries.length - 1)) * plotWidth;
+    const y = plotBottom - (Math.min(100, Math.max(0, d.pct)) / 100) * plotHeight;
+    return { ...d, x, y };
+  });
+
+  const linePointsAttr = points.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+  const areaPointsAttr =
+    points.length > 0
+      ? `${points[0].x.toFixed(1)},${plotBottom} ${linePointsAttr} ${points[points.length - 1].x.toFixed(1)},${plotBottom}`
+      : "";
+  const labelStep = points.length > 10 ? Math.ceil(points.length / 8) : 1;
 
   const handleExportCSV = () => {
     const headers = ["Roll Number", "Student Name", "Month", "Year", "Present Days", "Total Working Days", "Attendance %"];
-    const rows = students.map((s) => [
-      s.rollNumber,
-      `"${s.name}"`,
+    const rows = studentStats.map(({ student, presentDays, pct }) => [
+      student.rollNumber,
+      `"${student.name}"`,
       selectedMonth,
       selectedYear,
-      18,
+      presentDays,
       workingDaysInMonth,
-      "81.8%",
+      `${pct.toFixed(1)}%`,
     ]);
     const csvContent = [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
     const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
@@ -72,10 +185,16 @@ export const MonthlyPerformancePage: React.FC<MonthlyPerformancePageProps> = ({
       summary: [
         ["Total Working Days", String(workingDaysInMonth)],
         ["Class Average", `${classAvg}%`],
-        ["Below Target (75%)", String(belowTargetCount)],
+        [`Below Target (${targetPct}%)`, String(belowTargetCount)],
       ],
       columns: ["Roll Number", "Student Name", "Present Days", "Total Working Days", "Percentage"],
-      rows: students.map((s) => [s.rollNumber, s.name, "18", String(workingDaysInMonth), "81.8%"]),
+      rows: studentStats.map(({ student, presentDays, pct }) => [
+        student.rollNumber,
+        student.name,
+        String(presentDays),
+        String(workingDaysInMonth),
+        `${pct.toFixed(1)}%`,
+      ]),
     });
     onToast("Monthly PDF downloaded.", "ok");
   };
@@ -129,46 +248,75 @@ export const MonthlyPerformancePage: React.FC<MonthlyPerformancePageProps> = ({
       <div className="grid g3" style={{ marginBottom: "16px" }}>
         <div className="card kpi">
           <div className="label">Working Days Counted</div>
-          <div className="v c-primary">{workingDaysInMonth}</div>
+          <div className="v c-primary">{loading ? "…" : workingDaysInMonth}</div>
         </div>
         <div className="card kpi">
           <div className="label">Class Average</div>
-          <div className="v c-ok">{classAvg}%</div>
+          <div className={`v ${classAvg >= targetPct ? "c-ok" : "c-warn"}`}>
+            {loading ? "…" : `${classAvg}%`}
+          </div>
         </div>
         <div className="card kpi">
-          <div className="label">Below Target</div>
-          <div className="v c-warn">{belowTargetCount}</div>
+          <div className="label">Below Target ({targetPct}%)</div>
+          <div className="v c-warn">{loading ? "…" : belowTargetCount}</div>
         </div>
       </div>
 
       <section className="card" style={{ marginBottom: "16px" }}>
         <div className="card-h">
           <h2>Monthly Attendance Trend</h2>
-          <span className="label">Attendance % per working day in {months[selectedMonth - 1].name}</span>
+          <span className="label">Attendance % per working day in {months[selectedMonth - 1].name} {selectedYear}</span>
         </div>
 
-        {/* SVG Line Chart matching prototype */}
-        <svg className="chart" viewBox="0 0 640 200" role="img" aria-label="Monthly attendance trend line">
-          <line className="c-grid" x1="36" x2="632" y1="174" y2="174"></line>
-          <text className="c-axis" x="30" y="177" textAnchor="end">0</text>
-          <line className="c-grid" x1="36" x2="632" y1="133" y2="133"></line>
-          <text className="c-axis" x="30" y="136" textAnchor="end">25</text>
-          <line className="c-grid" x1="36" x2="632" y1="92" y2="92"></line>
-          <text className="c-axis" x="30" y="95" textAnchor="end">50</text>
-          <line className="c-grid" x1="36" x2="632" y1="51" y2="51"></line>
-          <text className="c-axis" x="30" y="54" textAnchor="end">75</text>
-          <line className="c-grid" x1="36" x2="632" y1="10" y2="10"></line>
-          <text className="c-axis" x="30" y="13" textAnchor="end">100</text>
+        {points.length > 0 ? (
+          <div className="chart-wrap">
+            <svg className="chart" viewBox="0 0 640 210" role="img" aria-label="Monthly attendance trend line">
+              {[0, 25, 50, 75, 100].map((tick) => {
+                const y = plotBottom - (tick / 100) * plotHeight;
+                return (
+                  <g key={tick}>
+                    <line className="c-grid" x1={plotLeft} x2={plotRight} y1={y} y2={y} />
+                    <text className="c-axis" x={plotLeft - 8} y={y + 4} textAnchor="end">
+                      {tick}%
+                    </text>
+                  </g>
+                );
+              })}
 
-          <polyline
-            className="c-line"
-            points="50,60 90,55 130,50 170,48 210,52 250,45 290,40 330,42 370,45 410,40 450,38 490,42 530,39 570,41 610,40"
-          ></polyline>
+              <line className="c-target" x1={plotLeft} x2={plotRight} y1={targetY} y2={targetY} />
 
-          {[50, 90, 130, 170, 210, 250, 290, 330, 370, 410, 450, 490, 530, 570, 610].map((cx, i) => (
-            <circle key={cx} className="c-dot" cx={cx} cy={40 + (i % 3) * 5} r="3"></circle>
-          ))}
-        </svg>
+              {points.length > 1 && (
+                <>
+                  <polygon className="c-area" points={areaPointsAttr} />
+                  <polyline className="c-line" points={linePointsAttr} />
+                </>
+              )}
+
+              {points.map((p, i) => (
+                <g key={p.date}>
+                  <circle
+                    className={`c-dot ${p.pct < targetPct ? "low" : ""}`}
+                    cx={p.x}
+                    cy={p.y}
+                    r="4"
+                  >
+                    <title>{`${p.date}: ${p.pct}% (${p.present}/${totalStudents} present)`}</title>
+                  </circle>
+                  {i % labelStep === 0 && (
+                    <text className="c-axis" x={p.x} y={plotBottom + 18} textAnchor="middle">
+                      {p.date.slice(5)}
+                    </text>
+                  )}
+                </g>
+              ))}
+            </svg>
+          </div>
+        ) : (
+          <div className="empty chart-empty">
+            <b>No working days found for {months[selectedMonth - 1].name} {selectedYear}</b>
+            Attendance percentages will plot here as working days and scans are recorded.
+          </div>
+        )}
       </section>
     </>
   );

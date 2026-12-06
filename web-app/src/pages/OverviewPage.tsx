@@ -28,6 +28,9 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
 
   useEffect(() => {
     loadData();
+    const onUpdated = () => loadData();
+    window.addEventListener("attendedge-attendance-updated", onUpdated);
+    return () => window.removeEventListener("attendedge-attendance-updated", onUpdated);
   }, [selectedDate, semester]);
 
   const loadData = async () => {

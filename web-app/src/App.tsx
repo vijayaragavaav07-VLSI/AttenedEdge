@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
-import { CheckCircle2, AlertTriangle, Menu } from "lucide-react";
+import { CheckCircle2, Menu } from "lucide-react";
 import { Sidebar } from "./components/Sidebar";
 import { Header } from "./components/Header";
 import { Toasts, ToastItem } from "./components/Toasts";
@@ -23,11 +23,7 @@ import { isSupabaseConfigured, supabase } from "./services/supabaseClient";
 import { getDashboardGreeting } from "./utils/greeting";
 
 export const AppContent: React.FC = () => {
-  const [user, setUser] = useState<{ id: string; email: string; fullName: string; role: string; isDemo?: boolean } | null>(() => {
-    if (isSupabaseConfigured) return null;
-    const saved = localStorage.getItem("attendedge_user");
-    return saved ? JSON.parse(saved) : { id: "faculty-default", email: "faculty-vlsi@rmkcet.ac.in", fullName: "Faculty", role: "faculty", isDemo: true };
-  });
+  const [user, setUser] = useState<{ id: string; email: string; fullName: string; role: string } | null>(null);
   const [authReady, setAuthReady] = useState<boolean>(!isSupabaseConfigured);
 
   const [students, setStudents] = useState<Student[]>([]);
@@ -61,7 +57,6 @@ export const AppContent: React.FC = () => {
             email: session.user.email || "",
             fullName: session.user.user_metadata?.full_name || "Faculty",
             role: "faculty",
-            isDemo: false,
           });
           loadInitialData();
         } else {
@@ -77,7 +72,6 @@ export const AppContent: React.FC = () => {
             email: session.user.email || "",
             fullName: session.user.user_metadata?.full_name || "Faculty",
             role: "faculty",
-            isDemo: false,
           });
         } else {
           setUser(null);
@@ -175,7 +169,7 @@ export const AppContent: React.FC = () => {
       <Sidebar
         onLogout={handleLogout}
         userEmail={user.email}
-        isSupabaseAuth={!user.isDemo && isSupabaseConfigured}
+        isSupabaseAuth={isSupabaseConfigured}
         onClose={() => setIsNavOpen(false)}
       />
 
@@ -183,18 +177,11 @@ export const AppContent: React.FC = () => {
 
       <div className="shell">
         {/* Environment Banner */}
-        {!user.isDemo && isSupabaseConfigured ? (
+        {isSupabaseConfigured && (
           <div className="env-banner env-banner-prod" role="status">
             <CheckCircle2 size={16} />
             <span>
               <strong>SUPABASE AUTHENTICATED:</strong> Verified session for <strong>{user.email}</strong>. Row Level Security policies enforced.
-            </span>
-          </div>
-        ) : (
-          <div className="env-banner env-banner-demo" role="status">
-            <AlertTriangle size={16} />
-            <span>
-              <strong>LOCAL DEMO MODE ACTIVE:</strong> Offline simulated environment. Connect Supabase credentials in <code>.env</code> for live cloud deployment.
             </span>
           </div>
         )}

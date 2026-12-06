@@ -3,13 +3,13 @@ import { Eye, EyeOff, CheckCircle2, AlertTriangle } from "lucide-react";
 import { isSupabaseConfigured, supabase } from "../services/supabaseClient";
 
 interface LoginPageProps {
-  onLoginSuccess: (user: { id: string; email: string; fullName: string; role: string; isDemo?: boolean }) => void;
+  onLoginSuccess: (user: { id: string; email: string; fullName: string; role: string }) => void;
   onToast: (msg: string, type: "ok" | "warn" | "bad" | "info") => void;
 }
 
 export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, onToast }) => {
-  const [email, setEmail] = useState(isSupabaseConfigured ? "" : "faculty@rmkcet.ac.in");
-  const [password, setPassword] = useState(isSupabaseConfigured ? "" : "faculty123");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [loading, setLoading] = useState(false);
@@ -17,68 +17,39 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, onToast })
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg("");
+
+    if (!isSupabaseConfigured) {
+      setErrorMsg("Supabase environment variables are not configured.");
+      return;
+    }
+
     setLoading(true);
+    try {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: email.trim(),
+        password,
+      });
 
-    if (isSupabaseConfigured) {
-      try {
-        const { data, error } = await supabase.auth.signInWithPassword({
-          email: email.trim(),
-          password,
-        });
-
-        if (error) {
-          setErrorMsg(error.message);
-          setLoading(false);
-          return;
-        }
-
-        if (data.user) {
-          onLoginSuccess({
-            id: data.user.id,
-            email: data.user.email || email,
-            fullName: data.user.user_metadata?.full_name || "Faculty",
-            role: "faculty",
-            isDemo: false,
-          });
-          onToast(`Welcome back, ${data.user.email}!`, "ok");
-        }
-      } catch (err: any) {
-        setErrorMsg(err.message);
-      } finally {
+      if (error) {
+        setErrorMsg(error.message);
         setLoading(false);
+        return;
       }
-    } else {
-      // Demo / Local Sandbox login
-      if (email && password) {
+
+      if (data.user) {
         onLoginSuccess({
-          id: "demo-faculty-01",
-          email: email.trim(),
-          fullName: "Faculty (Electronics Engineering)",
+          id: data.user.id,
+          email: data.user.email || email,
+          fullName: data.user.user_metadata?.full_name || "Faculty",
           role: "faculty",
-          isDemo: true,
         });
-        onToast("Signed in under Local Demo Sandbox.", "info");
-      } else {
-        setErrorMsg("Please provide email and password.");
+        onToast(`Welcome back, ${data.user.email}!`, "ok");
       }
+    } catch (err: any) {
+      setErrorMsg(err.message);
+    } finally {
       setLoading(false);
     }
-  };
-
-  const handleFillDemo = () => {
-    setEmail("faculty@rmkcet.ac.in");
-    setPassword("faculty123");
-  };
-
-  const handleLaunchDemoSandbox = () => {
-    onLoginSuccess({
-      id: "demo-faculty-sandbox",
-      email: "faculty@rmkcet.ac.in",
-      fullName: "Faculty (Demo Mode)",
-      role: "faculty",
-      isDemo: true,
-    });
-    onToast("Launched Offline Demo Sandbox.", "warn");
   };
 
   return (
@@ -110,19 +81,17 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, onToast })
               </div>
             </div>
           ) : (
-            <div className="notice" style={{ marginBottom: "16px", background: "#FFF9ED", borderColor: "#F8DCA6", color: "#92540D" }}>
+            <div className="notice" style={{ marginBottom: "16px" }}>
               <AlertTriangle size={18} />
               <div>
-                <strong>Local Demo Sandbox:</strong> Connect Supabase credentials in <code>.env</code> for full cloud deployment. You can test immediately using demo credentials.
+                <strong>Supabase Not Configured:</strong> Set <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_ANON_KEY</code> to sign in.
               </div>
             </div>
           )}
 
           <form onSubmit={handleSubmit} className="stack">
             <div className="field">
-              <label htmlFor="lu">
-                {isSupabaseConfigured ? "Faculty Institutional Email" : "Faculty Username or Email"}
-              </label>
+              <label htmlFor="lu">Faculty Institutional Email</label>
               <input
                 id="lu"
                 className="input"
@@ -162,39 +131,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess, onToast })
               className="btn btn-primary"
               type="submit"
               style={{ width: "100%" }}
-              disabled={loading}
+              disabled={loading || !isSupabaseConfigured}
             >
-              {loading
-                ? "Verifying credentials..."
-                : isSupabaseConfigured
-                ? "Sign In with Supabase"
-                : "Sign In (Local Demo)"}
+              {loading ? "Verifying credentials..." : "Sign In with Supabase"}
             </button>
-
-            {!isSupabaseConfigured && (
-              <button
-                className="btn"
-                type="button"
-                style={{ width: "100%" }}
-                onClick={handleFillDemo}
-              >
-                Fill Demo Credentials
-              </button>
-            )}
-
-            <div style={{ textAlign: "center", marginTop: "12px", paddingTop: "12px", borderTop: "1px dashed var(--line)" }}>
-              <div className="muted small" style={{ marginBottom: "8px" }}>
-                Testing offline in lab without Supabase credentials?
-              </div>
-              <button
-                className="btn btn-sm"
-                type="button"
-                style={{ width: "100%" }}
-                onClick={handleLaunchDemoSandbox}
-              >
-                Launch Offline Demo Sandbox
-              </button>
-            </div>
           </form>
         </section>
       </div>

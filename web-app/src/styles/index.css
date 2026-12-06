@@ -468,6 +468,25 @@ main { padding: 0 32px 48px; max-width: 1280px; }
 }
 .c-bar:hover { opacity: 0.85; }
 .c-bar.low { fill: var(--warn); }
+.c-line {
+  fill: none;
+  stroke: var(--primary);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.c-area {
+  fill: var(--primary);
+  opacity: 0.1;
+}
+.c-dot {
+  fill: var(--primary);
+  stroke: #fff;
+  stroke-width: 1.5;
+}
+.c-dot.low {
+  fill: var(--warn);
+}
 .c-val {
   font-family: var(--mono);
   font-size: 10px;

@@ -76,8 +76,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ onLogout, userEmail, isSupabas
           <div>
             <b>{userEmail ? userEmail.split("@")[0] : "Faculty"}</b>
             <div>
-              <span className={`auth-badge ${isSupabaseAuth ? "badge-supabase" : "badge-demo"}`}>
-                {isSupabaseAuth ? "Supabase Faculty" : "Demo Mode"}
+              <span className="auth-badge badge-supabase">
+                Supabase Faculty
               </span>
             </div>
           </div>

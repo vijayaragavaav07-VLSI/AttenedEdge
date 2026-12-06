@@ -44,6 +44,9 @@ export const DailyAttendancePage: React.FC<DailyAttendancePageProps> = ({
 
   useEffect(() => {
     loadAttendance();
+    const onUpdated = () => loadAttendance();
+    window.addEventListener("attendedge-attendance-updated", onUpdated);
+    return () => window.removeEventListener("attendedge-attendance-updated", onUpdated);
   }, [selectedDate, semester]);
 
   const loadAttendance = async () => {

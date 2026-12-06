@@ -31,6 +31,14 @@ export const attendanceService = {
   },
 
   async getRecordsForDate(date: string): Promise<Record<string, AttendanceRecord>> {
+    const localMap: Record<string, AttendanceRecord> = {};
+    const saved = localStorage.getItem(`${LOCAL_RECORDS_KEY}_${date}`);
+    if (saved) {
+      try {
+        Object.assign(localMap, JSON.parse(saved));
+      } catch {}
+    }
+
     if (isSupabaseConfigured) {
       try {
         const { data, error } = await supabase
@@ -39,7 +47,7 @@ export const attendanceService = {
           .eq("date", date);
 
         if (!error && data) {
-          const map: Record<string, AttendanceRecord> = {};
+          const map: Record<string, AttendanceRecord> = { ...localMap };
           data.forEach((r: any) => {
             const roll = r.students?.roll_number || "";
             if (roll) {
@@ -67,19 +75,79 @@ export const attendanceService = {
       }
     }
 
-    const saved = localStorage.getItem(`${LOCAL_RECORDS_KEY}_${date}`);
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch {}
+    return localMap;
+  },
+
+  async getRecordsForDateRange(
+    startDate: string,
+    endDate: string
+  ): Promise<Record<string, Record<string, AttendanceRecord>>> {
+    const byDate: Record<string, Record<string, AttendanceRecord>> = {};
+
+    const curr = new Date(`${startDate}T00:00:00`);
+    const end = new Date(`${endDate}T00:00:00`);
+    while (curr <= end) {
+      const dStr = curr.toISOString().slice(0, 10);
+      const saved = localStorage.getItem(`${LOCAL_RECORDS_KEY}_${dStr}`);
+      if (saved) {
+        try {
+          const parsed = JSON.parse(saved);
+          if (parsed && Object.keys(parsed).length > 0) {
+            byDate[dStr] = parsed;
+          }
+        } catch {}
+      }
+      curr.setDate(curr.getDate() + 1);
     }
-    return {};
+
+    if (isSupabaseConfigured) {
+      try {
+        const { data, error } = await supabase
+          .from("attendance_records")
+          .select("*, students(roll_number, full_name)")
+          .gte("date", startDate)
+          .lte("date", endDate);
+
+        if (!error && data) {
+          data.forEach((r: any) => {
+            const roll = r.students?.roll_number || "";
+            if (!roll || !r.date) return;
+            if (!byDate[r.date]) byDate[r.date] = {};
+            byDate[r.date][roll] = {
+              id: r.id,
+              sessionId: r.session_id,
+              studentId: r.student_id,
+              rollNumber: roll,
+              studentName: r.students?.full_name,
+              semesterId: r.semester_id,
+              date: r.date,
+              scanTime: r.scan_time,
+              scanTimestamp: r.scan_timestamp,
+              flipFlopBit: r.flip_flop_bit,
+              hardwareSource: r.hardware_source,
+              captureId: r.capture_id,
+              fsmStatusCode: r.fsm_status_code,
+            };
+          });
+        }
+      } catch (e) {
+        console.warn("Supabase range fetch error:", e);
+      }
+    }
+
+    return byDate;
   },
 
   async saveRecord(record: AttendanceRecord): Promise<boolean> {
     const existing = await this.getRecordsForDate(record.date);
     existing[record.rollNumber] = record;
     localStorage.setItem(`${LOCAL_RECORDS_KEY}_${record.date}`, JSON.stringify(existing));
+
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("attendedge-attendance-updated", { detail: { date: record.date } })
+      );
+    }
 
     if (isSupabaseConfigured) {
       try {
