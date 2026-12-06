@@ -575,7 +575,11 @@ const sidebarSrc = fs.readFileSync(path.join(testsDir, "../src/components/Sideba
 assert(sidebarSrc.includes('to: "/barcode"') && sidebarSrc.includes("Barcode Scanning"), "Sidebar adds Barcode Scanning navigation item");
 assert(updatedAppSrc.includes('path="/barcode"') && updatedAppSrc.includes("BarcodeScanningPage"), "App.tsx routes /barcode to BarcodeScanningPage");
 assert(barcodeSvcSrc.includes("createSignedUrls") && barcodeSvcSrc.includes("approve-barcode-scan") && !barcodeSvcSrc.includes("service_role"), "barcodeScanService uses signed URLs + approve-barcode-scan and never exposes service_role");
-assert(barcodePageSrc.includes("Waiting for camera") && barcodePageSrc.includes("Approve Attendance"), "BarcodeScanningPage displays camera status and explicit faculty approval controls");
+assert(barcodePageSrc.includes("Waiting for camera") && barcodePageSrc.includes("Decode & Mark Present"), "BarcodeScanningPage displays camera status and web-side Decode & Mark Present controls");
+
+const webDecoder = await import("../src/utils/webBarcodeDecoder.ts");
+const decodedFromRgba = webDecoder.decodeCode128FromRgba(convertedValid.rgba, 320, 240);
+assert(decodedFromRgba === "25EV057", `webBarcodeDecoder.decodeCode128FromRgba decodes '25EV057' directly from browser RGBA pixels (got '${decodedFromRgba}')`);
 
 console.log("\n=================================================");
 console.log(`  Tests Passed: ${passedCount} / ${totalCount} (${Math.round((passedCount / totalCount) * 100)}%)`);

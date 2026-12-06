@@ -1,7 +1,10 @@
 import React, { useEffect, useState } from "react";
 import { Camera, RefreshCw, ScanBarcode, Image as ImageIcon, ShieldCheck, AlertCircle } from "lucide-react";
-import { BarcodeDecodingStatus, BarcodeScanRecord, HardwareDevice } from "../types";
+import { BarcodeDecodingStatus, BarcodeScanRecord, HardwareDevice, Student } from "../types";
 import { barcodeScanService } from "../services/barcodeScanService";
+import { studentService } from "../services/studentService";
+import { attendanceService } from "../services/attendanceService";
+import { decodeBarcodeFromImageUrl } from "../utils/webBarcodeDecoder";
 import { isSupabaseConfigured } from "../services/supabaseClient";
 import { Modal } from "../components/Modal";
 
@@ -28,10 +31,87 @@ function getStatusBadgeClass(status: BarcodeDecodingStatus): string {
 
 export const BarcodeScanningPage: React.FC<BarcodeScanningPageProps> = ({ onToast }) => {
   const [scans, setScans] = useState<BarcodeScanRecord[]>([]);
+  const [students, setStudents] = useState<Student[]>([]);
   const [camera, setCamera] = useState<HardwareDevice | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [decodingId, setDecodingId] = useState<string | null>(null);
   const [submittingId, setSubmittingId] = useState<string | null>(null);
   const [previewScan, setPreviewScan] = useState<BarcodeScanRecord | null>(null);
+
+  const decodeAndMarkPresent = async (
+    scan: BarcodeScanRecord,
+    roster: Student[],
+    silent = false
+  ): Promise<BarcodeScanRecord> => {
+    if (!scan.signedImageUrl) return scan;
+    setDecodingId(scan.scanId);
+    try {
+      const decoded = await decodeBarcodeFromImageUrl(scan.signedImageUrl);
+      if (!decoded) {
+        if (!silent) onToast("No readable Code 128 barcode detected in image.", "warn");
+        return {
+          ...scan,
+          decodingStatus: "Invalid barcode",
+          processingStatus: "No readable Code 128 barcode found",
+        };
+      }
+
+      const matched = roster.find(
+        (s) => s.rollNumber.toUpperCase() === decoded.toUpperCase() && s.isActive
+      );
+
+      if (!matched) {
+        if (!silent) onToast(`Decoded '${decoded}', but not found in active student roster.`, "warn");
+        return {
+          ...scan,
+          rollNumber: decoded,
+          decodingStatus: "Invalid barcode",
+          processingStatus: "Unknown or inactive student roll number",
+        };
+      }
+
+      const existing = await attendanceService.getRecordsForDate(scan.scanDate);
+      const alreadyPresent = Boolean(existing[matched.rollNumber]);
+
+      if (!alreadyPresent) {
+        await attendanceService.saveRecord({
+          id: scan.id || scan.scanId,
+          sessionId: scan.scanId,
+          studentId: matched.id,
+          rollNumber: matched.rollNumber,
+          studentName: matched.name,
+          semesterId: "sem-4",
+          date: scan.scanDate,
+          scanTime: scan.scanTime,
+          scanTimestamp: scan.scanTimestamp,
+          flipFlopBit: 1,
+          hardwareSource: "esp32_cam",
+          captureId: 0,
+          fsmStatusCode: 4,
+        });
+        onToast(`Decoded ${matched.rollNumber} (${matched.name}) — marked Present!`, "ok");
+      } else if (!silent) {
+        onToast(`${matched.rollNumber} (${matched.name}) is already marked Present for ${scan.scanDate}.`, "info");
+      }
+
+      return {
+        ...scan,
+        studentId: matched.id,
+        rollNumber: matched.rollNumber,
+        studentName: matched.name,
+        decodingStatus: "Student verified",
+        approvalStatus: "Approved",
+        processingStatus: alreadyPresent
+          ? "Present (Already recorded)"
+          : "Present (Decoded & Recorded)",
+      };
+    } catch (err: any) {
+      if (!silent) onToast(err?.message || "Failed to decode barcode image.", "bad");
+      return scan;
+    } finally {
+      setDecodingId(null);
+    }
+  };
 
   const handleReview = async (scan: BarcodeScanRecord, action: "approve" | "reject") => {
     setSubmittingId(scan.scanId);
@@ -56,12 +136,24 @@ export const BarcodeScanningPage: React.FC<BarcodeScanningPageProps> = ({ onToas
   const loadData = async () => {
     setLoading(true);
     try {
-      const [camData, scanRows] = await Promise.all([
+      const [camData, scanRows, roster] = await Promise.all([
         barcodeScanService.getCameraStatus(),
         barcodeScanService.getRecentScans(25),
+        studentService.getStudents(),
       ]);
       setCamera(camData);
-      setScans(scanRows);
+      setStudents(roster);
+
+      // Automatically decode any newly received scan images in the web browser and mark Present
+      const processedScans = await Promise.all(
+        scanRows.map(async (row) => {
+          if (row.signedImageUrl && (!row.rollNumber || row.decodingStatus === "Image received")) {
+            return await decodeAndMarkPresent(row, roster, true);
+          }
+          return row;
+        })
+      );
+      setScans(processedScans);
     } catch (err: any) {
       onToast(err?.message || "Failed to load barcode scan history.", "bad");
     } finally {
@@ -224,24 +316,38 @@ export const BarcodeScanningPage: React.FC<BarcodeScanningPageProps> = ({ onToas
                 )}
               </dd>
 
-              {latest.approvalStatus === "Pending" && latest.decodingStatus === "Student verified" && (
+              {latest.signedImageUrl && latest.approvalStatus === "Pending" && (
                 <>
                   <dt>Action</dt>
                   <dd className="row" style={{ gap: "8px" }}>
                     <button
                       className="btn btn-primary btn-sm"
-                      disabled={submittingId === latest.scanId}
-                      onClick={() => handleReview(latest, "approve")}
+                      disabled={decodingId === latest.scanId}
+                      onClick={async () => {
+                        const updated = await decodeAndMarkPresent(latest, students, false);
+                        setScans((prev) => prev.map((s) => (s.scanId === updated.scanId ? updated : s)));
+                      }}
                     >
-                      Approve Attendance
+                      {decodingId === latest.scanId ? "Decoding..." : "Decode & Mark Present"}
                     </button>
-                    <button
-                      className="btn btn-danger btn-sm"
-                      disabled={submittingId === latest.scanId}
-                      onClick={() => handleReview(latest, "reject")}
-                    >
-                      Reject
-                    </button>
+                    {latest.decodingStatus === "Student verified" && (
+                      <>
+                        <button
+                          className="btn btn-sm"
+                          disabled={submittingId === latest.scanId}
+                          onClick={() => handleReview(latest, "approve")}
+                        >
+                          Approve
+                        </button>
+                        <button
+                          className="btn btn-danger btn-sm"
+                          disabled={submittingId === latest.scanId}
+                          onClick={() => handleReview(latest, "reject")}
+                        >
+                          Reject
+                        </button>
+                      </>
+                    )}
                   </dd>
                 </>
               )}
@@ -323,26 +429,31 @@ export const BarcodeScanningPage: React.FC<BarcodeScanningPageProps> = ({ onToas
                     </td>
                     <td>{scan.processingStatus}</td>
                     <td>
-                      {scan.approvalStatus === "Pending" && scan.decodingStatus === "Student verified" ? (
+                      {scan.signedImageUrl && scan.approvalStatus === "Pending" ? (
                         <span className="row" style={{ gap: "6px" }}>
                           <button
                             className="btn btn-primary btn-sm"
-                            disabled={submittingId === scan.scanId}
-                            onClick={() => handleReview(scan, "approve")}
+                            disabled={decodingId === scan.scanId}
+                            onClick={async () => {
+                              const updated = await decodeAndMarkPresent(scan, students, false);
+                              setScans((prev) => prev.map((s) => (s.scanId === updated.scanId ? updated : s)));
+                            }}
                           >
-                            Approve
+                            {decodingId === scan.scanId ? "Decoding..." : "Decode & Mark Present"}
                           </button>
-                          <button
-                            className="btn btn-danger btn-sm"
-                            disabled={submittingId === scan.scanId}
-                            onClick={() => handleReview(scan, "reject")}
-                          >
-                            Reject
-                          </button>
+                          {scan.decodingStatus === "Student verified" && (
+                            <button
+                              className="btn btn-danger btn-sm"
+                              disabled={submittingId === scan.scanId}
+                              onClick={() => handleReview(scan, "reject")}
+                            >
+                              Reject
+                            </button>
+                          )}
                         </span>
                       ) : (
                         <span className="muted tiny">
-                          {scan.approvedByEmail ? scan.approvedByEmail : "—"}
+                          {scan.approvedByEmail ? scan.approvedByEmail : scan.approvalStatus === "Approved" ? "Present" : "—"}
                         </span>
                       )}
                     </td>
