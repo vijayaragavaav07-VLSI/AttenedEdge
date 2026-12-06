@@ -753,6 +753,8 @@ dl.kv dd { margin: 0; }
   .g3, .formgrid, .quick, .g4 { grid-template-columns: 1fr; }
   .head-ctl { width: 100%; }
   .head-ctl .field { flex: 1; }
+
+  
   .banner { padding: 16px; }
   .regs { grid-template-columns: repeat(9, 1fr); }
 }
