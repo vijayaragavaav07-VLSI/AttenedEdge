@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Camera, RefreshCw, ScanBarcode, Image as ImageIcon, ShieldCheck, Video, VideoOff, Calendar } from "lucide-react";
-import { BarcodeDecodingStatus, BarcodeScanRecord, HardwareDevice, Student } from "../types";
+import { Link } from "react-router-dom";
+import { Camera, RefreshCw, ScanBarcode, Image as ImageIcon, ShieldCheck, Video, VideoOff, Calendar, Upload } from "lucide-react";
+import { BarcodeDecodingStatus, BarcodeScanRecord, HardwareDevice, Semester, Student } from "../types";
 import { barcodeScanService } from "../services/barcodeScanService";
 import { studentService } from "../services/studentService";
 import { attendanceService } from "../services/attendanceService";
@@ -8,7 +9,14 @@ import { decodeBarcodeFromCanvas, decodeBarcodeFromImageUrl } from "../utils/web
 import { Modal } from "../components/Modal";
 
 interface BarcodeScanningPageProps {
+  semester: Semester | null;
   onToast: (msg: string, type: "ok" | "warn" | "bad" | "info") => void;
+}
+
+function normalizeHms(t: string): string {
+  const s = String(t || "").trim();
+  if (/^\d{2}:\d{2}$/.test(s)) return `${s}:00`;
+  return s.slice(0, 8);
 }
 
 function getStatusBadgeClass(status: BarcodeDecodingStatus): string {
@@ -28,7 +36,7 @@ function getStatusBadgeClass(status: BarcodeDecodingStatus): string {
   }
 }
 
-export const BarcodeScanningPage: React.FC<BarcodeScanningPageProps> = ({ onToast }) => {
+export const BarcodeScanningPage: React.FC<BarcodeScanningPageProps> = ({ semester, onToast }) => {
   const todayStr = attendanceService.getTodayString();
   const [scans, setScans] = useState<BarcodeScanRecord[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
@@ -38,13 +46,22 @@ export const BarcodeScanningPage: React.FC<BarcodeScanningPageProps> = ({ onToas
   const [submittingId, setSubmittingId] = useState<string | null>(null);
   const [previewScan, setPreviewScan] = useState<BarcodeScanRecord | null>(null);
   const [selectedDay, setSelectedDay] = useState<string>(todayStr);
+  const [uploadingFile, setUploadingFile] = useState<boolean>(false);
 
   // Laptop Camera State
   const [isLaptopCamOpen, setIsLaptopCamOpen] = useState<boolean>(false);
   const [camError, setCamError] = useState<string>("");
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lastAutoRollRef = useRef<{ roll: string; ts: number } | null>(null);
+
+  const openTimeHms = normalizeHms(semester?.openingTime || "08:00:00");
+  const closeTimeHms = normalizeHms(semester?.closingTime || "08:35:00");
+  const isTimeInWindow = (hms: string) => {
+    const t = normalizeHms(hms);
+    return t >= openTimeHms && t <= closeTimeHms;
+  };
 
   const decodeAndMarkPresent = async (
     scan: BarcodeScanRecord,
@@ -264,32 +281,42 @@ export const BarcodeScanningPage: React.FC<BarcodeScanningPageProps> = ({ onToas
     let approvalStatus: "Pending" | "Approved" | "Rejected" = "Rejected";
 
     if (matched) {
-      const existing = await attendanceService.getRecordsForDate(scanDate);
-      const alreadyPresent = Boolean(existing[matched.rollNumber]);
-      if (!alreadyPresent) {
-        await attendanceService.saveRecord({
-          id: scanId,
-          sessionId: scanId,
-          studentId: matched.id,
-          rollNumber: matched.rollNumber,
-          studentName: matched.name,
-          semesterId: "sem-4",
-          date: scanDate,
-          scanTime,
-          scanTimestamp,
-          flipFlopBit: 1,
-          hardwareSource: "esp32_cam",
-          captureId: 0,
-          fsmStatusCode: 4,
-        });
-        processingStatus = "Present (Laptop Camera Recorded)";
-        onToast(`Laptop Camera: ${matched.rollNumber} (${matched.name}) marked Present!`, "ok");
+      if (!isTimeInWindow(scanTime)) {
+        decodingStatus = "Student verified";
+        approvalStatus = "Pending";
+        processingStatus = `Outside window (${openTimeHms.slice(0, 5)}–${closeTimeHms.slice(0, 5)} IST)`;
+        onToast(
+          `Decoded ${matched.rollNumber} (${matched.name}), but current time ${scanTime.slice(0, 5)} is outside ${openTimeHms.slice(0, 5)}–${closeTimeHms.slice(0, 5)} IST. Update limit in Settings to record.`,
+          "warn"
+        );
       } else {
-        processingStatus = "Present (Already recorded today)";
-        onToast(`${matched.rollNumber} (${matched.name}) is already marked Present today.`, "info");
+        const existing = await attendanceService.getRecordsForDate(scanDate);
+        const alreadyPresent = Boolean(existing[matched.rollNumber]);
+        if (!alreadyPresent) {
+          await attendanceService.saveRecord({
+            id: scanId,
+            sessionId: scanId,
+            studentId: matched.id,
+            rollNumber: matched.rollNumber,
+            studentName: matched.name,
+            semesterId: semester?.id || "sem-4",
+            date: scanDate,
+            scanTime,
+            scanTimestamp,
+            flipFlopBit: 1,
+            hardwareSource: "esp32_cam",
+            captureId: 0,
+            fsmStatusCode: 4,
+          });
+          processingStatus = "Present (Laptop Camera Recorded)";
+          onToast(`Laptop Camera: ${matched.rollNumber} (${matched.name}) marked Present!`, "ok");
+        } else {
+          processingStatus = "Present (Already recorded today)";
+          onToast(`${matched.rollNumber} (${matched.name}) is already marked Present today.`, "info");
+        }
+        decodingStatus = "Student verified";
+        approvalStatus = "Approved";
       }
-      decodingStatus = "Student verified";
-      approvalStatus = "Approved";
     } else {
       onToast(`Decoded '${decoded}', not found in 63-student roster.`, "warn");
     }
@@ -315,6 +342,114 @@ export const BarcodeScanningPage: React.FC<BarcodeScanningPageProps> = ({ onToas
     barcodeScanService.saveLocalScan(newScan);
     setSelectedDay(scanDate);
     setScans((prev) => [newScan, ...prev]);
+  };
+
+  // Upload Barcode Image from File Explorer
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    setUploadingFile(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Failed to read selected image file."));
+        reader.readAsDataURL(file);
+      });
+
+      const decoded = await decodeBarcodeFromImageUrl(dataUrl);
+      const scanDate = attendanceService.getTodayString();
+      const scanTime = attendanceService.getCurrentTimeString();
+      const scanTimestamp = new Date().toISOString();
+      const scanId = `UPLOAD-${scanDate}-${Date.now()}`;
+
+      let rollNumber: string | null = decoded;
+      let studentName: string | null = null;
+      let studentId: string | null = null;
+      let decodingStatus: BarcodeDecodingStatus = "Invalid barcode";
+      let approvalStatus: "Pending" | "Approved" | "Rejected" = "Rejected";
+      let processingStatus = "No readable Code 128 barcode found in uploaded image";
+
+      if (!decoded) {
+        onToast("Could not detect a Code 128 barcode in the uploaded image.", "warn");
+      } else {
+        const matched = students.find(
+          (s) => s.rollNumber.toUpperCase() === decoded.toUpperCase() && s.isActive
+        );
+        if (!matched) {
+          processingStatus = "Unknown or inactive student roll number";
+          onToast(`Decoded '${decoded}', not found in active student roster.`, "warn");
+        } else {
+          studentId = matched.id;
+          rollNumber = matched.rollNumber;
+          studentName = matched.name;
+          decodingStatus = "Student verified";
+
+          if (!isTimeInWindow(scanTime)) {
+            approvalStatus = "Pending";
+            processingStatus = `Outside window (${openTimeHms.slice(0, 5)}–${closeTimeHms.slice(0, 5)} IST)`;
+            onToast(
+              `Decoded ${matched.rollNumber} (${matched.name}), but ${scanTime.slice(0, 5)} is outside ${openTimeHms.slice(0, 5)}–${closeTimeHms.slice(0, 5)} IST. Update limit in Settings to record.`,
+              "warn"
+            );
+          } else {
+            const existing = await attendanceService.getRecordsForDate(scanDate);
+            const alreadyPresent = Boolean(existing[matched.rollNumber]);
+            if (!alreadyPresent) {
+              await attendanceService.saveRecord({
+                id: scanId,
+                sessionId: scanId,
+                studentId: matched.id,
+                rollNumber: matched.rollNumber,
+                studentName: matched.name,
+                semesterId: semester?.id || "sem-4",
+                date: scanDate,
+                scanTime,
+                scanTimestamp,
+                flipFlopBit: 1,
+                hardwareSource: "esp32_cam",
+                captureId: 0,
+                fsmStatusCode: 4,
+              });
+              processingStatus = "Present (Uploaded Image Recorded)";
+              onToast(`Uploaded Image: ${matched.rollNumber} (${matched.name}) marked Present!`, "ok");
+            } else {
+              processingStatus = "Present (Already recorded today)";
+              onToast(`${matched.rollNumber} (${matched.name}) is already marked Present today.`, "info");
+            }
+            approvalStatus = "Approved";
+          }
+        }
+      }
+
+      const newScan: BarcodeScanRecord = {
+        id: scanId,
+        scanId,
+        studentId,
+        rollNumber,
+        studentName,
+        imagePath: `local/${scanDate}/${file.name}`,
+        signedImageUrl: dataUrl,
+        scanDate,
+        scanTime,
+        scanTimestamp,
+        barcodeFormat: "Code 128",
+        decodingStatus,
+        deviceId: "FILE-UPLOAD",
+        processingStatus,
+        approvalStatus,
+      };
+
+      barcodeScanService.saveLocalScan(newScan);
+      setSelectedDay(scanDate);
+      setScans((prev) => [newScan, ...prev]);
+    } catch (err: any) {
+      onToast(err?.message || "Failed to scan uploaded image.", "bad");
+    } finally {
+      setUploadingFile(false);
+    }
   };
 
   // Continuous auto-scan loop while laptop camera is open
@@ -406,16 +541,32 @@ export const BarcodeScanningPage: React.FC<BarcodeScanningPageProps> = ({ onToas
             <b>Bucket:</b> <code>attendance-barcode-images</code>
           </div>
           <div className="muted tiny" style={{ marginTop: "4px" }}>
-            Scans are grouped &amp; stored separately per day ({availableDays.length} days)
+            Window: <b>{openTimeHms.slice(0, 5)}–{closeTimeHms.slice(0, 5)} IST</b> ·{" "}
+            <Link to="/settings">Change in Settings</Link>
           </div>
         </section>
       </div>
 
-      {/* Laptop Camera Scanner Panel */}
+      {/* Laptop Camera & File Upload Scanner Panel */}
       <section className="card" style={{ marginBottom: "16px" }}>
         <div className="card-h">
-          <h2>Laptop Camera Barcode Scanner</h2>
-          <div className="row" style={{ gap: "8px" }}>
+          <h2>Laptop Camera &amp; Image Upload Scanner</h2>
+          <div className="row" style={{ gap: "8px", flexWrap: "wrap" }}>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              style={{ display: "none" }}
+              onChange={handleFileUpload}
+            />
+            <button
+              className="btn btn-sm"
+              disabled={uploadingFile}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Upload size={15} /> {uploadingFile ? "Scanning Image..." : "Upload Image"}
+            </button>
+
             {!isLaptopCamOpen ? (
               <button className="btn btn-primary btn-sm" onClick={startLaptopCamera}>
                 <Video size={15} /> Start Laptop Camera

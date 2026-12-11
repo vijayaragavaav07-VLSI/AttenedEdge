@@ -289,7 +289,7 @@ export const AppContent: React.FC = () => {
             />
             <Route
               path="/barcode"
-              element={<BarcodeScanningPage onToast={addToast} />}
+              element={<BarcodeScanningPage semester={semester} onToast={addToast} />}
             />
             <Route
               path="/device"
