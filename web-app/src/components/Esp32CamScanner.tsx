@@ -47,6 +47,7 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
   onToast,
 }) => {
   const [config, setConfig] = useState<Esp32CamConfig>(() => esp32CamService.loadConfig());
+  const [ipDraft, setIpDraft] = useState<string>(() => esp32CamService.loadConfig().baseUrl);
   const [showConfig, setShowConfig] = useState<boolean>(false);
   const [isStreaming, setIsStreaming] = useState<boolean>(false);
   const [checkingHealth, setCheckingHealth] = useState<boolean>(false);
@@ -346,10 +347,23 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
     return () => clearScanTimer();
   }, [isStreaming, config, health?.deviceId, onBarcodeCaptured]);
 
+  const applyIpChange = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const saved = esp32CamService.saveConfig({ ...config, baseUrl: ipDraft });
+    setConfig(saved);
+    setIpDraft(saved.baseUrl);
+    onToast(`ESP32-CAM IP updated to ${saved.baseUrl}`, "ok");
+    runHealthCheck(saved);
+    if (isStreaming) {
+      setStreamNonce(Date.now());
+    }
+  };
+
   const handleSaveConfig = (e: React.FormEvent) => {
     e.preventDefault();
-    const saved = esp32CamService.saveConfig(config);
+    const saved = esp32CamService.saveConfig({ ...config, baseUrl: ipDraft });
     setConfig(saved);
+    setIpDraft(saved.baseUrl);
     setShowConfig(false);
     onToast("ESP32-CAM configuration saved.", "ok");
     runHealthCheck(saved);
@@ -446,6 +460,37 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
         </div>
       </div>
 
+      {/* Always-accessible Quick IP Bar */}
+      <form
+        onSubmit={applyIpChange}
+        className="row"
+        style={{
+          gap: "8px",
+          flexWrap: "wrap",
+          alignItems: "center",
+          padding: "10px 12px",
+          borderRadius: "10px",
+          border: "1px solid var(--line)",
+          background: "var(--bg-soft, #f8fafc)",
+        }}
+      >
+        <label className="label" htmlFor="esp32-quick-ip" style={{ margin: 0 }}>
+          Camera IP / URL
+        </label>
+        <input
+          id="esp32-quick-ip"
+          className="input"
+          type="text"
+          value={ipDraft}
+          onChange={(e) => setIpDraft(e.target.value)}
+          placeholder="http://10.54.82.254"
+          style={{ flex: "1 1 200px", maxWidth: "320px", minWidth: "160px" }}
+        />
+        <button type="submit" className="btn btn-primary btn-sm">
+          Change IP
+        </button>
+      </form>
+
       {/* Mixed Content / Connection Warning */}
       {(endpoints.mixedContentRisk || streamError) && (
         <div className="notice" style={{ display: "flex", alignItems: "flex-start", gap: "8px" }}>
@@ -468,16 +513,16 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
             background: "var(--bg-soft, #f8fafc)",
           }}
         >
-          <div className="grid g3" style={{ gap: "10px", marginBottom: "10px" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "10px", marginBottom: "10px" }}>
             <div>
               <label className="label" htmlFor="esp32-base-url">ESP32-CAM IP / Base URL</label>
               <input
                 id="esp32-base-url"
                 className="input"
                 type="text"
-                value={config.baseUrl}
-                onChange={(e) => setConfig({ ...config, baseUrl: e.target.value })}
-                placeholder="http://192.168.1.100"
+                value={ipDraft}
+                onChange={(e) => setIpDraft(e.target.value)}
+                placeholder="http://10.54.82.254"
               />
             </div>
 
@@ -507,7 +552,11 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
             </div>
           </div>
 
-          <div className="row spread" style={{ flexWrap: "wrap", gap: "10px" }}>
+          <div className="row" style={{ flexWrap: "wrap", gap: "12px", justifyContent: "space-between" }}>
+            <button type="submit" className="btn btn-primary btn-sm">
+              Save Camera Settings
+            </button>
+
             <div className="row" style={{ gap: "16px", flexWrap: "wrap" }}>
               <label className="row small" style={{ gap: "6px", cursor: "pointer" }}>
                 <input
@@ -527,10 +576,6 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
                 Route via HTTPS Proxy
               </label>
             </div>
-
-            <button type="submit" className="btn btn-primary btn-sm">
-              Save Camera Settings
-            </button>
           </div>
         </form>
       )}
