@@ -50,20 +50,26 @@ export const AppContent: React.FC = () => {
 
     if (isSupabaseConfigured) {
       localStorage.removeItem("attendedge_user");
-      supabase.auth.getSession().then(({ data: { session } }) => {
-        if (session?.user) {
-          setUser({
-            id: session.user.id,
-            email: session.user.email || "",
-            fullName: session.user.user_metadata?.full_name || "Faculty",
-            role: "faculty",
-          });
-          loadInitialData();
-        } else {
+      supabase.auth
+        .getSession()
+        .then(({ data: { session } }) => {
+          if (session?.user) {
+            setUser({
+              id: session.user.id,
+              email: session.user.email || "",
+              fullName: session.user.user_metadata?.full_name || "Faculty",
+              role: "faculty",
+            });
+            loadInitialData();
+          } else {
+            setUser(null);
+          }
+          setAuthReady(true);
+        })
+        .catch(() => {
           setUser(null);
-        }
-        setAuthReady(true);
-      });
+          setAuthReady(true);
+        });
 
       const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
         if (session?.user) {
