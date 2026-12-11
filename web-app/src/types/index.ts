@@ -96,10 +96,11 @@ export interface HardwareDevice {
   deviceId: string;
   deviceName: string;
   deviceType: "ESP32-CAM" | "Basys3-FPGA";
-  status: "Connected" | "Disconnected" | "Never Connected" | "Error" | "Firmware Pending";
+  status: "Connected" | "Connection delayed" | "Disconnected" | "Never Connected" | "Error" | "Firmware Pending";
   firmwareVersion: string;
   protocolVersion: string;
   lastHeartbeat?: string;
+  lastIp?: string;
   errorMessage?: string;
 }
 

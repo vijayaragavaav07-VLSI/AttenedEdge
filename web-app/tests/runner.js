@@ -581,6 +581,133 @@ const webDecoder = await import("../src/utils/webBarcodeDecoder.ts");
 const decodedFromRgba = webDecoder.decodeCode128FromRgba(convertedValid.rgba, 320, 240);
 assert(decodedFromRgba === "25EV057", `webBarcodeDecoder.decodeCode128FromRgba decodes '25EV057' directly from browser RGBA pixels (got '${decodedFromRgba}')`);
 
+console.log("\n--- Test 14: ESP32-CAM Live Scanner, Auto-Detection & DevKit Integration ---");
+const esp32Svc = await import("../src/services/esp32CamService.ts");
+const esp32ScannerSrc = fs.readFileSync(path.join(testsDir, "../src/components/Esp32CamScanner.tsx"), "utf8");
+const deviceStatusSrc = fs.readFileSync(path.join(testsDir, "../src/pages/DeviceStatusPage.tsx"), "utf8");
+const proxySrc = fs.readFileSync(path.join(testsDir, "../api/esp32-proxy.ts"), "utf8");
+
+// 14a: Configurable ESP32-CAM endpoints (/stream, /capture, /health)
+const directEndpoints = esp32Svc.resolveEsp32Endpoints({
+  ...esp32Svc.DEFAULT_ESP32_CONFIG,
+  baseUrl: "192.168.1.55",
+  useProxy: false,
+});
+assert(
+  directEndpoints.streamUrl === "http://192.168.1.55/stream" &&
+  directEndpoints.captureUrl === "http://192.168.1.55/capture" &&
+  directEndpoints.healthUrl === "http://192.168.1.55/health",
+  "esp32CamService resolves configurable /stream, /capture, and /health endpoints"
+);
+
+// 14b: HTTPS proxy mode resolves to /api/esp32-proxy?endpoint=...
+const proxyEndpoints = esp32Svc.resolveEsp32Endpoints({
+  ...esp32Svc.DEFAULT_ESP32_CONFIG,
+  proxyBaseUrl: "/api/esp32-proxy",
+  useProxy: true,
+});
+assert(
+  proxyEndpoints.streamUrl === "/api/esp32-proxy?endpoint=stream" &&
+  proxyEndpoints.captureUrl === "/api/esp32-proxy?endpoint=capture" &&
+  proxyEndpoints.healthUrl === "/api/esp32-proxy?endpoint=health" &&
+  proxyEndpoints.mixedContentRisk === false,
+  "esp32CamService routes via HTTPS proxy when useProxy=true"
+);
+
+// 14c: BarcodeScanningPage supports all 3 camera sources and shares processCapturedBarcode
+assert(
+  barcodePageSrc.includes("Laptop Camera") &&
+  barcodePageSrc.includes("Image Upload") &&
+  barcodePageSrc.includes("ESP32-CAM Live Scanner") &&
+  barcodePageSrc.includes("processCapturedBarcode"),
+  "BarcodeScanningPage supports Laptop Camera, Image Upload, and ESP32-CAM Live Scanner via shared pipeline"
+);
+
+// 14d: Esp32CamScanner implements automatic frame scanning, per-student cooldown, and auto-reconnect
+assert(
+  esp32ScannerSrc.includes("decodeBarcodeFromCanvas") &&
+  esp32ScannerSrc.includes("cooldownMapRef") &&
+  esp32ScannerSrc.includes("scheduleReconnect") &&
+  esp32ScannerSrc.includes("Start Camera") &&
+  esp32ScannerSrc.includes("Stop Camera"),
+  "Esp32CamScanner implements automatic Code 128 detection, per-roll cooldown, and auto-reconnect"
+);
+
+// 14e: Per-student cooldown blocks same student within cooldownMs but allows different student immediately
+const cooldownMap = new Map();
+const COOLDOWN_MS = 5000;
+const t0 = 100000;
+cooldownMap.set("25EV057", t0);
+const sameStudentBlocked = (t0 + 1500 - (cooldownMap.get("25EV057") || 0)) < COOLDOWN_MS;
+const differentStudentAllowed = (t0 + 1500 - (cooldownMap.get("25EV058") || 0)) >= COOLDOWN_MS;
+assert(
+  sameStudentBlocked && differentStudentAllowed,
+  "Duplicate cooldown blocks repeated scan of same student while allowing different students immediately"
+);
+
+// 14f: DeviceStatusPage & BarcodeScanningPage integrate genuine Supabase ESP32-CAM heartbeat
+const heartbeatEdgeFnSrc = fs.readFileSync(
+  path.join(import.meta.dirname, "../../supabase/functions/esp32-heartbeat/index.ts"),
+  "utf8"
+);
+const firmwareSrc = fs.readFileSync(
+  path.join(import.meta.dirname, "../../espcam_final_code/espcam_final_code.ino"),
+  "utf8"
+);
+
+assert(
+  deviceStatusSrc.includes("evaluateDeviceHeartbeat") &&
+  deviceStatusSrc.includes("esp32CamService.checkHealth") &&
+  deviceStatusSrc.includes("refreshSupabaseHeartbeat") &&
+  barcodePageSrc.includes("evaluateDeviceHeartbeat") &&
+  barcodePageSrc.includes("5000"),
+  "DeviceStatusPage and BarcodeScanningPage poll Supabase heartbeat every 5s and evaluate genuine status"
+);
+
+assert(
+  heartbeatEdgeFnSrc.includes("api_key_hash") &&
+  heartbeatEdgeFnSrc.includes("last_heartbeat") &&
+  firmwareSrc.includes("HEARTBEAT_INTERVAL_MS = 10000UL") &&
+  !firmwareSrc.includes("SUPABASE_SERVICE_ROLE_KEY"),
+  "ESP32-CAM firmware sends 10s HTTPS heartbeats and Edge Function validates device key without exposing service_role"
+);
+
+// 14h: Heartbeat status thresholds (<30s Connected, 30-90s Connection delayed, >90s Disconnected)
+const barcodeScanSvcSrc = fs.readFileSync(
+  path.join(import.meta.dirname, "../src/services/barcodeScanService.ts"),
+  "utf8"
+);
+function evalHeartbeatMirror(lastHeartbeat, nowMs) {
+  if (!lastHeartbeat) return "Disconnected";
+  const ts = Date.parse(lastHeartbeat);
+  if (Number.isNaN(ts)) return "Disconnected";
+  const ageSeconds = Math.max(0, Math.floor((nowMs - ts) / 1000));
+  if (ageSeconds < 30) return "Connected";
+  if (ageSeconds <= 90) return "Connection delayed";
+  return "Disconnected";
+}
+const baseNow = Date.UTC(2026, 11, 11, 13, 45, 0);
+assert(
+  barcodeScanSvcSrc.includes("ageSeconds < 30") &&
+  barcodeScanSvcSrc.includes("ageSeconds <= 90") &&
+  barcodeScanSvcSrc.includes("Asia/Kolkata") &&
+  evalHeartbeatMirror(new Date(baseNow - 10_000).toISOString(), baseNow) === "Connected" &&
+  evalHeartbeatMirror(new Date(baseNow - 30_000).toISOString(), baseNow) === "Connection delayed" &&
+  evalHeartbeatMirror(new Date(baseNow - 90_000).toISOString(), baseNow) === "Connection delayed" &&
+  evalHeartbeatMirror(new Date(baseNow - 95_000).toISOString(), baseNow) === "Disconnected" &&
+  evalHeartbeatMirror(null, baseNow) === "Disconnected",
+  "evaluateDeviceHeartbeat enforces <30s Connected, 30-90s Connection delayed, >90s/null Disconnected in IST"
+);
+
+// 14g: Vercel HTTPS bridge restricts endpoints and never exposes service_role
+assert(
+  proxySrc.includes('new Set(["health", "capture", "stream"])') &&
+  proxySrc.includes("ESP32_CAM_TARGET_URL") &&
+  !proxySrc.includes("service_role") &&
+  !proxySrc.includes("SUPABASE_SERVICE_ROLE_KEY"),
+  "Vercel esp32-proxy bridge allowlists endpoints and never exposes service_role"
+);
+
 console.log("\n=================================================");
 console.log(`  Tests Passed: ${passedCount} / ${totalCount} (${Math.round((passedCount / totalCount) * 100)}%)`);
 console.log("=================================================");

@@ -1,5 +1,8 @@
-import React, { useState } from "react";
-import { Info, Cpu, Barcode, CheckCircle2, AlertTriangle } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Info, Cpu, Barcode, RefreshCw, Wifi } from "lucide-react";
+import { esp32CamService, Esp32HealthStatus } from "../services/esp32CamService";
+import { barcodeScanService, evaluateDeviceHeartbeat } from "../services/barcodeScanService";
+import { HardwareDevice } from "../types";
 
 interface DeviceStatusPageProps {
   onToast: (msg: string, type: "ok" | "warn" | "bad" | "info") => void;
@@ -7,7 +10,45 @@ interface DeviceStatusPageProps {
 
 export const DeviceStatusPage: React.FC<DeviceStatusPageProps> = ({ onToast }) => {
   const [isFpgaConnected, setIsFpgaConnected] = useState(false);
+  const [isDevKitSerialConnected, setIsDevKitSerialConnected] = useState(false);
   const [fsmState, setFsmState] = useState(1); // 1 = IDLE
+  const [esp32Health, setEsp32Health] = useState<Esp32HealthStatus | null>(null);
+  const [checkingEsp32, setCheckingEsp32] = useState(false);
+  const [cameraRecord, setCameraRecord] = useState<HardwareDevice | null>(null);
+  const [cameraDbError, setCameraDbError] = useState<string | null>(null);
+  const [heartbeatNowMs, setHeartbeatNowMs] = useState<number>(() => Date.now());
+
+  const refreshSupabaseHeartbeat = async () => {
+    try {
+      const cam = await barcodeScanService.getCameraStatus();
+      setCameraRecord(cam);
+      setCameraDbError(null);
+    } catch (err: any) {
+      setCameraDbError(err?.message || "Failed to read ESP32-CAM heartbeat from Supabase.");
+    } finally {
+      setHeartbeatNowMs(Date.now());
+    }
+  };
+
+  const checkEsp32Status = async () => {
+    setCheckingEsp32(true);
+    try {
+      await refreshSupabaseHeartbeat();
+      const cfg = esp32CamService.loadConfig();
+      const status = await esp32CamService.checkHealth(cfg);
+      setEsp32Health(status);
+    } finally {
+      setCheckingEsp32(false);
+    }
+  };
+
+  useEffect(() => {
+    refreshSupabaseHeartbeat();
+    const timer = setInterval(() => {
+      refreshSupabaseHeartbeat();
+    }, 5000);
+    return () => clearInterval(timer);
+  }, []);
 
   const fsmStates = [
     { num: 1, name: "IDLE" },
@@ -80,14 +121,61 @@ export const DeviceStatusPage: React.FC<DeviceStatusPageProps> = ({ onToast }) =
         </section>
 
         <section className="card dev-card">
-          <div className="row spread">
-            <span className="ic"><Barcode size={20} /></span>
-            <span className="badge ok">Firmware Ready</span>
+          {(() => {
+            const hb = evaluateDeviceHeartbeat(cameraRecord?.lastHeartbeat, heartbeatNowMs);
+            const badgeCls = cameraDbError ? "bad" : hb.badgeClass;
+            const badgeText = cameraDbError ? "DB Error" : hb.status;
+            return (
+              <>
+                <div className="row spread">
+                  <span className="ic"><Barcode size={20} /></span>
+                  <span className={`badge ${badgeCls}`}>{badgeText}</span>
+                </div>
+                <h2 style={{ fontSize: "16px" }}>ESP32-CAM ({cameraRecord?.deviceId || "ESP32CAM-GATE-01"})</h2>
+                <p className="muted small">
+                  {cameraDbError ? (
+                    <span style={{ color: "var(--bad, #dc2626)" }}>{cameraDbError}</span>
+                  ) : hb.lastHeartbeatIst ? (
+                    <>
+                      Last heartbeat: <b>{hb.lastHeartbeatIst}</b> ({hb.ageSeconds}s ago)
+                      {cameraRecord?.lastIp ? ` · IP: ${cameraRecord.lastIp}` : ""}
+                    </>
+                  ) : (
+                    "No heartbeat received yet from ESP32-CAM."
+                  )}
+                  {esp32Health?.cameraOnline ? ` · Local LAN: Online (${esp32Health.ipAddress})` : ""}
+                </p>
+              </>
+            );
+          })()}
+          <div className="row" style={{ gap: "8px", flexWrap: "wrap" }}>
+            <button
+              className="btn btn-sm"
+              disabled={checkingEsp32}
+              onClick={checkEsp32Status}
+            >
+              <RefreshCw size={14} /> {checkingEsp32 ? "Checking..." : "Check ESP32"}
+            </button>
+            <button
+              className={`btn btn-sm ${isDevKitSerialConnected ? "btn-danger" : ""}`}
+              onClick={async () => {
+                if (!isDevKitSerialConnected && "serial" in navigator) {
+                  try {
+                    const port = await (navigator as any).serial.requestPort();
+                    await port.open({ baudRate: 115200 });
+                    setIsDevKitSerialConnected(true);
+                    onToast("ESP32 DevKit USB Type-C connected at 115200 baud.", "ok");
+                  } catch (err: any) {
+                    onToast(`ESP32 DevKit USB connection cancelled: ${err.message}`, "warn");
+                  }
+                } else {
+                  setIsDevKitSerialConnected((v) => !v);
+                }
+              }}
+            >
+              <Wifi size={14} /> {isDevKitSerialConnected ? "Disconnect DevKit" : "Connect DevKit USB"}
+            </button>
           </div>
-          <h2 style={{ fontSize: "16px" }}>ESP32-CAM Optical Reader</h2>
-          <p className="muted small">
-            Hardware camera unit for student ID capture. Transmits 1-byte index (0..62) to FPGA, receives validation, and uploads to Supabase.
-          </p>
         </section>
 
         <section className="card dev-card">

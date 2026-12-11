@@ -34,3 +34,6 @@ verify_jwt = false
 
 [functions.approve-barcode-scan]
 verify_jwt = true
+
+[functions.esp32-heartbeat]
+verify_jwt = false

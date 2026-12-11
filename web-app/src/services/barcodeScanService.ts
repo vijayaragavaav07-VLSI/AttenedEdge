@@ -4,6 +4,82 @@ import { isSupabaseConfigured, supabase } from "./supabaseClient";
 const BARCODE_BUCKET = "attendance-barcode-images";
 const LOCAL_SCANS_KEY = "attendedge_barcode_scans_v1";
 
+export type HeartbeatConnectionStatus = "Connected" | "Connection delayed" | "Disconnected";
+
+export interface EvaluatedDeviceHeartbeat {
+  status: HeartbeatConnectionStatus;
+  badgeClass: "ok" | "warn" | "bad";
+  ageSeconds: number | null;
+  lastHeartbeatIst: string | null;
+}
+
+export function formatIstDateTime(isoTimestamp?: string | null): string | null {
+  if (!isoTimestamp) return null;
+  const parsed = Date.parse(isoTimestamp);
+  if (Number.isNaN(parsed)) return null;
+  const formatted = new Date(parsed).toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: true,
+  });
+  return `${formatted} IST`;
+}
+
+export function evaluateDeviceHeartbeat(
+  lastHeartbeat?: string | null,
+  nowMs = Date.now()
+): EvaluatedDeviceHeartbeat {
+  if (!lastHeartbeat) {
+    return {
+      status: "Disconnected",
+      badgeClass: "bad",
+      ageSeconds: null,
+      lastHeartbeatIst: null,
+    };
+  }
+
+  const ts = Date.parse(lastHeartbeat);
+  if (Number.isNaN(ts)) {
+    return {
+      status: "Disconnected",
+      badgeClass: "bad",
+      ageSeconds: null,
+      lastHeartbeatIst: null,
+    };
+  }
+
+  const ageSeconds = Math.max(0, Math.floor((nowMs - ts) / 1000));
+  const lastHeartbeatIst = formatIstDateTime(lastHeartbeat);
+
+  if (ageSeconds < 30) {
+    return {
+      status: "Connected",
+      badgeClass: "ok",
+      ageSeconds,
+      lastHeartbeatIst,
+    };
+  }
+  if (ageSeconds <= 90) {
+    return {
+      status: "Connection delayed",
+      badgeClass: "warn",
+      ageSeconds,
+      lastHeartbeatIst,
+    };
+  }
+  return {
+    status: "Disconnected",
+    badgeClass: "bad",
+    ageSeconds,
+    lastHeartbeatIst,
+  };
+}
+
 function loadLocalScansMap(): Record<string, BarcodeScanRecord[]> {
   try {
     const raw = localStorage.getItem(LOCAL_SCANS_KEY);
@@ -37,7 +113,9 @@ export const barcodeScanService = {
     }
   },
   async getCameraStatus(): Promise<HardwareDevice | null> {
-    if (!isSupabaseConfigured) return null;
+    if (!isSupabaseConfigured) {
+      throw new Error("Supabase is not configured. Unable to read ESP32-CAM heartbeat.");
+    }
 
     const { data, error } = await supabase
       .from("hardware_devices")
@@ -47,17 +125,23 @@ export const barcodeScanService = {
       .limit(1)
       .maybeSingle();
 
-    if (error || !data) return null;
+    if (error) {
+      throw new Error(`Database error reading camera heartbeat: ${error.message}`);
+    }
+    if (!data) return null;
+
+    const evaluated = evaluateDeviceHeartbeat(data.last_heartbeat);
 
     return {
       id: data.id,
       deviceId: data.device_id,
       deviceName: data.device_name,
       deviceType: data.device_type,
-      status: data.status,
+      status: evaluated.status,
       firmwareVersion: data.firmware_version || "v1.0.0",
       protocolVersion: data.protocol_version || "HTTPS-RGB565",
       lastHeartbeat: data.last_heartbeat || undefined,
+      lastIp: data.last_ip || undefined,
       errorMessage: data.error_message || undefined,
     };
   },
