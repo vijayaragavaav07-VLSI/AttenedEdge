@@ -49,11 +49,18 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
   const [config, setConfig] = useState<Esp32CamConfig>(() => esp32CamService.loadConfig());
   const [showConfig, setShowConfig] = useState<boolean>(false);
   const [isStreaming, setIsStreaming] = useState<boolean>(false);
+  const [checkingHealth, setCheckingHealth] = useState<boolean>(false);
+  const [testingCapture, setTestingCapture] = useState<boolean>(false);
   const [connState, setConnState] = useState<ConnectionState>("Disconnected");
   const [scanState, setScanState] = useState<ScanningState>("Idle");
   const [streamNonce, setStreamNonce] = useState<number>(0);
   const [health, setHealth] = useState<Esp32HealthStatus | null>(null);
   const [streamError, setStreamError] = useState<string>("");
+  const [capturePreview, setCapturePreview] = useState<{
+    imageUrl: string;
+    decoded: string | null;
+    at: string;
+  } | null>(null);
   const [lastResult, setLastResult] = useState<{
     roll: string;
     studentName?: string | null;
@@ -67,6 +74,7 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
   const isProcessingRef = useRef<boolean>(false);
   const isMountedRef = useRef<boolean>(true);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scanIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const cooldownMapRef = useRef<Map<string, number>>(new Map());
   const corsFallbackRef = useRef<boolean>(false);
 
@@ -77,16 +85,53 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
     return () => {
       isMountedRef.current = false;
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+      if (scanIntervalRef.current) clearInterval(scanIntervalRef.current);
     };
   }, []);
 
   const runHealthCheck = useCallback(
     async (cfg: Esp32CamConfig) => {
-      const status = await esp32CamService.checkHealth(cfg);
-      if (!isMountedRef.current) return status;
-      setHealth(status);
-      onHealthUpdate?.(status);
-      return status;
+      const targetEndpoints = resolveEsp32Endpoints(cfg);
+      if (targetEndpoints.mixedContentRisk) {
+        const blockedStatus: Esp32HealthStatus = {
+          cameraOnline: false,
+          controllerOnline: false,
+          hardwareConnected: false,
+          ipAddress: targetEndpoints.displayIp,
+          deviceId: "ESP32CAM-GATE-01",
+          controllerBoard: "ESP32 DevKit USB Type-C",
+          checkedAt: new Date().toISOString(),
+          error:
+            "HTTPS Mixed Content blocked: deployed HTTPS pages cannot directly call HTTP camera URLs (http://...). Use local HTTP dev for direct testing or an HTTPS proxy/tunnel.",
+        };
+        if (isMountedRef.current) {
+          setHealth(blockedStatus);
+          setConnState("HTTPS Blocked");
+          setStreamError(blockedStatus.error || "");
+          onHealthUpdate?.(blockedStatus);
+        }
+        return blockedStatus;
+      }
+
+      setCheckingHealth(true);
+      try {
+        const status = await esp32CamService.checkHealth(cfg);
+        if (!isMountedRef.current) return status;
+        setHealth(status);
+        onHealthUpdate?.(status);
+        if (status.cameraOnline) {
+          setConnState("Connected");
+          setStreamError("");
+        } else {
+          setConnState("Disconnected");
+          setStreamError(status.error || `ESP32-CAM health check failed (${targetEndpoints.healthUrl}).`);
+        }
+        return status;
+      } finally {
+        if (isMountedRef.current) {
+          setCheckingHealth(false);
+        }
+      }
     },
     [onHealthUpdate]
   );
@@ -103,8 +148,16 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
     }
   };
 
+  const clearScanTimer = () => {
+    if (scanIntervalRef.current) {
+      clearInterval(scanIntervalRef.current);
+      scanIntervalRef.current = null;
+    }
+  };
+
   const startCamera = useCallback(async () => {
     clearReconnectTimer();
+    clearScanTimer();
     setStreamError("");
     corsFallbackRef.current = false;
 
@@ -120,22 +173,72 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
     }
 
     setConnState("Connecting");
+    const status = await runHealthCheck(config);
+    if (!isMountedRef.current) return;
+    if (!status.cameraOnline) {
+      setIsStreaming(false);
+      setScanState("Idle");
+      onToast(status.error || "ESP32-CAM /health check failed. Camera not started.", "bad");
+      return;
+    }
+
     setIsStreaming(true);
     setScanState("Monitoring Stream");
     setStreamNonce(Date.now());
-    await runHealthCheck(config);
   }, [config, onToast, runHealthCheck]);
 
   const stopCamera = useCallback(() => {
     clearReconnectTimer();
+    clearScanTimer();
     setIsStreaming(false);
-    setConnState("Disconnected");
     setScanState("Idle");
     isProcessingRef.current = false;
     if (imgRef.current) {
       imgRef.current.src = "";
     }
-  }, []);
+    setConnState((prev) => (prev === "HTTPS Blocked" ? prev : health?.cameraOnline ? "Connected" : "Disconnected"));
+  }, [health?.cameraOnline]);
+
+  const testCapture = useCallback(async () => {
+    const currentEndpoints = resolveEsp32Endpoints(config);
+    if (currentEndpoints.mixedContentRisk) {
+      const msg = "HTTPS Mixed Content blocked: cannot fetch HTTP /capture from an HTTPS page.";
+      setStreamError(msg);
+      onToast(msg, "warn");
+      return;
+    }
+
+    setTestingCapture(true);
+    try {
+      const capImg = await esp32CamService.fetchCaptureImage(config, 4500);
+      const canvas = document.createElement("canvas");
+      canvas.width = capImg.naturalWidth || capImg.width;
+      canvas.height = capImg.naturalHeight || capImg.height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Unable to initialize 2D canvas for capture.");
+      ctx.drawImage(capImg, 0, 0, canvas.width, canvas.height);
+      const decoded = await decodeBarcodeFromCanvas(canvas);
+      const dataUrl = canvas.toDataURL("image/jpeg", 0.9);
+      setCapturePreview({
+        imageUrl: dataUrl,
+        decoded,
+        at: new Date().toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" }),
+      });
+      setStreamError("");
+      onToast(
+        decoded
+          ? `Capture OK — Decoded Code 128: ${decoded}`
+          : "Capture OK — Image received (no Code 128 barcode detected).",
+        decoded ? "ok" : "info"
+      );
+    } catch (err: any) {
+      const msg = err?.message || `Failed to fetch ${currentEndpoints.captureUrl}`;
+      setStreamError(msg);
+      onToast(msg, "bad");
+    } finally {
+      setTestingCapture(false);
+    }
+  }, [config, onToast]);
 
   const scheduleReconnect = useCallback(() => {
     if (!config.autoReconnect || !isStreaming || !isMountedRef.current) return;
@@ -238,8 +341,9 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
       }
     };
 
-    const timer = setInterval(processNextFrame, config.scanIntervalMs);
-    return () => clearInterval(timer);
+    clearScanTimer();
+    scanIntervalRef.current = setInterval(processNextFrame, config.scanIntervalMs);
+    return () => clearScanTimer();
   }, [isStreaming, config, health?.deviceId, onBarcodeCaptured]);
 
   const handleSaveConfig = (e: React.FormEvent) => {
@@ -307,9 +411,19 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
           <button
             type="button"
             className="btn btn-sm"
+            disabled={checkingHealth}
             onClick={() => runHealthCheck(config)}
           >
-            <RefreshCw size={14} /> Check Health
+            <RefreshCw size={14} /> {checkingHealth ? "Checking..." : "Check Health"}
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={testingCapture}
+            onClick={testCapture}
+          >
+            <ScanBarcode size={14} /> {testingCapture ? "Capturing..." : "Test Capture"}
           </button>
 
           {!isStreaming ? (
@@ -432,13 +546,14 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
               alt="ESP32-CAM Live Stream"
               onLoad={() => {
                 if (!isMountedRef.current) return;
-                setConnState("Connected");
                 setStreamError("");
                 if (!isProcessingRef.current) setScanState("Monitoring Stream");
               }}
               onError={() => {
                 if (!isMountedRef.current || !isStreaming) return;
-                setStreamError(`Lost connection to ESP32-CAM stream (${endpoints.streamUrl}).`);
+                setStreamError(
+                  `Stream error on ${endpoints.streamUrl}. Ensure ESP32-CAM port 81 /stream is reachable on your network and CORS/Mixed Content is not blocking it.`
+                );
                 scheduleReconnect();
               }}
               style={{
@@ -513,6 +628,71 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
       ) : (
         <div className="muted small">
           Click <b>Start Camera</b> to connect to your AI Thinker ESP32-CAM MJPEG stream (<code>{endpoints.streamUrl}</code>) and automatically detect student Code 128 barcodes.
+        </div>
+      )}
+
+      {/* Live /health & /capture Diagnostics */}
+      {health && (
+        <div
+          style={{
+            padding: "10px 12px",
+            borderRadius: "10px",
+            border: "1px solid var(--line)",
+            background: "var(--bg-soft, #f8fafc)",
+          }}
+        >
+          <div className="row spread" style={{ marginBottom: "6px" }}>
+            <span className="label">ESP32-CAM /health Response ({endpoints.healthUrl})</span>
+            <span className="muted tiny">
+              Checked {new Date(health.checkedAt).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" })} IST
+              {health.latencyMs !== undefined ? ` · ${health.latencyMs}ms` : ""}
+            </span>
+          </div>
+          {health.rawResponse ? (
+            <pre
+              className="tiny"
+              style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word" }}
+            >
+              {JSON.stringify(health.rawResponse)}
+            </pre>
+          ) : (
+            <div className="tiny" style={{ color: "var(--bad, #dc2626)" }}>
+              {health.error || "No response from /health"}
+            </div>
+          )}
+        </div>
+      )}
+
+      {capturePreview && (
+        <div
+          style={{
+            padding: "10px 12px",
+            borderRadius: "10px",
+            border: "1px solid var(--line)",
+            background: "var(--bg-soft, #f8fafc)",
+          }}
+        >
+          <div className="row spread" style={{ marginBottom: "6px" }}>
+            <span className="label">Capture Test ({endpoints.captureUrl})</span>
+            <span className="muted tiny">{capturePreview.at} IST</span>
+          </div>
+          <div className="row" style={{ gap: "10px", alignItems: "center" }}>
+            <img
+              src={capturePreview.imageUrl}
+              alt="ESP32-CAM /capture test"
+              style={{
+                width: "120px",
+                height: "90px",
+                objectFit: "cover",
+                borderRadius: "6px",
+                border: "1px solid var(--line)",
+              }}
+            />
+            <div className="small">
+              <b>Code 128 Decode:</b>{" "}
+              {capturePreview.decoded ? capturePreview.decoded : "No barcode detected in captured frame"}
+            </div>
+          </div>
         </div>
       )}
     </div>

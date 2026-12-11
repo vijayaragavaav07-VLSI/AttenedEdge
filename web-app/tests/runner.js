@@ -587,17 +587,17 @@ const esp32ScannerSrc = fs.readFileSync(path.join(testsDir, "../src/components/E
 const deviceStatusSrc = fs.readFileSync(path.join(testsDir, "../src/pages/DeviceStatusPage.tsx"), "utf8");
 const proxySrc = fs.readFileSync(path.join(testsDir, "../api/esp32-proxy.ts"), "utf8");
 
-// 14a: Configurable ESP32-CAM endpoints (/stream, /capture, /health)
+// 14a: Configurable ESP32-CAM endpoints (:81/stream, port 80 /capture and /health)
 const directEndpoints = esp32Svc.resolveEsp32Endpoints({
   ...esp32Svc.DEFAULT_ESP32_CONFIG,
   baseUrl: "192.168.1.55",
   useProxy: false,
 });
 assert(
-  directEndpoints.streamUrl === "http://192.168.1.55/stream" &&
+  directEndpoints.streamUrl === "http://192.168.1.55:81/stream" &&
   directEndpoints.captureUrl === "http://192.168.1.55/capture" &&
   directEndpoints.healthUrl === "http://192.168.1.55/health",
-  "esp32CamService resolves configurable /stream, /capture, and /health endpoints"
+  "esp32CamService resolves dynamic :81/stream, /capture, and /health endpoints"
 );
 
 // 14b: HTTPS proxy mode resolves to /api/esp32-proxy?endpoint=...
@@ -628,9 +628,11 @@ assert(
   esp32ScannerSrc.includes("decodeBarcodeFromCanvas") &&
   esp32ScannerSrc.includes("cooldownMapRef") &&
   esp32ScannerSrc.includes("scheduleReconnect") &&
+  esp32ScannerSrc.includes("clearScanTimer") &&
+  esp32ScannerSrc.includes("rawResponse") &&
   esp32ScannerSrc.includes("Start Camera") &&
   esp32ScannerSrc.includes("Stop Camera"),
-  "Esp32CamScanner implements automatic Code 128 detection, per-roll cooldown, and auto-reconnect"
+  "Esp32CamScanner implements automatic Code 128 detection, timer cleanup on Stop Camera, live /health display, and auto-reconnect"
 );
 
 // 14e: Per-student cooldown blocks same student within cooldownMs but allows different student immediately

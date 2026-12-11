@@ -484,9 +484,11 @@ export const BarcodeScanningPage: React.FC<BarcodeScanningPageProps> = ({ semest
     ? { label: "Laptop Camera Active", cls: "ok" }
     : esp32Health?.cameraOnline
     ? { label: "Connected", cls: "ok" }
+    : esp32Health?.error
+    ? { label: "Disconnected", cls: "bad" }
     : cameraError
     ? { label: "Database Error", cls: "bad" }
-    : { label: heartbeatEval.status, cls: heartbeatEval.badgeClass };
+    : { label: "Not Checked", cls: "muted" };
 
   return (
     <>
@@ -503,18 +505,26 @@ export const BarcodeScanningPage: React.FC<BarcodeScanningPageProps> = ({ semest
             <b>Device ID:</b>{" "}
             {isLaptopCamOpen
               ? "LAPTOP-CAMERA"
-              : camera?.deviceId || esp32Health?.deviceId || "ESP32CAM-GATE-01"}
-            {camera?.lastIp ? ` (${camera.lastIp})` : ""}
+              : esp32Health?.deviceId || camera?.deviceId || "ESP32CAM-GATE-01"}
+            {esp32Health?.cameraOnline && esp32Health.ipAddress
+              ? ` (${esp32Health.ipAddress})`
+              : camera?.lastIp
+              ? ` (${camera.lastIp})`
+              : ""}
           </div>
           <div className="muted tiny" style={{ marginTop: "4px" }}>
             {cameraError ? (
               <span style={{ color: "var(--bad, #dc2626)" }}>{cameraError}</span>
             ) : isLaptopCamOpen ? (
               "Live browser Code 128 scanning active"
+            ) : esp32Health?.cameraOnline ? (
+              `Live /health verified${esp32Health.latencyMs !== undefined ? ` (${esp32Health.latencyMs}ms)` : ""}`
+            ) : esp32Health?.error ? (
+              <span style={{ color: "var(--bad, #dc2626)" }}>{esp32Health.error}</span>
             ) : heartbeatEval.lastHeartbeatIst ? (
-              `Last heartbeat: ${heartbeatEval.lastHeartbeatIst} (${heartbeatEval.ageSeconds}s ago)`
+              `Last DB heartbeat: ${heartbeatEval.lastHeartbeatIst} (${heartbeatEval.ageSeconds}s ago) · Run Check Health for live status`
             ) : (
-              "No heartbeat received from ESP32-CAM yet"
+              "Select ESP32-CAM Live Scanner and click Check Health to verify live connection"
             )}
           </div>
         </section>

@@ -23,6 +23,7 @@ export interface Esp32HealthStatus {
   rssi?: number;
   latencyMs?: number;
   checkedAt: string;
+  rawResponse?: unknown;
   error?: string;
 }
 
@@ -94,12 +95,25 @@ export function resolveEsp32Endpoints(config: Esp32CamConfig): ResolvedEsp32Endp
     };
   }
 
+  let apiBase = cleanBase;
+  let streamBase = `${cleanBase}:81`;
+  try {
+    const parsed = new URL(cleanBase);
+    const protocol = parsed.protocol || "http:";
+    const host = parsed.hostname;
+    const apiPort = parsed.port && parsed.port !== "81" ? `:${parsed.port}` : "";
+    apiBase = `${protocol}//${host}${apiPort}`;
+    streamBase = `${protocol}//${host}:81`;
+  } catch {
+    // Fallback to string construction if URL parsing fails
+  }
+
   return {
-    streamUrl: `${cleanBase}/stream`,
-    captureUrl: `${cleanBase}/capture`,
-    healthUrl: `${cleanBase}/health`,
+    streamUrl: `${streamBase}/stream`,
+    captureUrl: `${apiBase}/capture`,
+    healthUrl: `${apiBase}/health`,
     displayIp,
-    mixedContentRisk: isMixedContentBlocked(cleanBase),
+    mixedContentRisk: isMixedContentBlocked(apiBase),
   };
 }
 
@@ -197,9 +211,10 @@ export const esp32CamService = {
       }
 
       const cameraOnline =
-        payload.camera !== undefined
-          ? Boolean(payload.camera)
-          : payload.status === "ok" || payload.online !== false;
+        payload.status === "online" ||
+        payload.status === "ok" ||
+        (typeof payload.camera === "string" ? payload.camera.length > 0 : Boolean(payload.camera)) ||
+        payload.online === true;
       const controllerOnline =
         payload.controllerOnline !== undefined
           ? Boolean(payload.controllerOnline)
@@ -216,9 +231,13 @@ export const esp32CamService = {
         rssi: typeof payload.rssi === "number" ? payload.rssi : undefined,
         latencyMs,
         checkedAt,
+        rawResponse: payload,
       };
     } catch (err: any) {
       const isAbort = err?.name === "AbortError";
+      const rawMsg = String(err?.message || "");
+      const isNetworkOrCors =
+        err?.name === "TypeError" || /failed to fetch|networkerror|load failed/i.test(rawMsg);
       return {
         cameraOnline: false,
         controllerOnline: false,
@@ -228,8 +247,10 @@ export const esp32CamService = {
         controllerBoard: "ESP32 DevKit USB Type-C",
         checkedAt,
         error: isAbort
-          ? `Camera health check timed out (${timeoutMs}ms)`
-          : err?.message || "Unable to reach ESP32-CAM on Wi-Fi",
+          ? `Camera health check timed out after ${timeoutMs}ms (${endpoints.healthUrl})`
+          : isNetworkOrCors
+          ? `Network or CORS error reaching ${endpoints.healthUrl}. Verify ESP32-CAM power, Wi-Fi subnet, and HTTP/HTTPS mode.`
+          : rawMsg || `Unable to reach ESP32-CAM at ${endpoints.healthUrl}`,
       };
     } finally {
       clearTimeout(timer);
