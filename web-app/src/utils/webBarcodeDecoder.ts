@@ -197,6 +197,31 @@ export function decodeCode128FromRgba(
 }
 
 /**
+ * Decodes a Code 128 barcode directly from an HTML5 Canvas element.
+ * Shared by both image-URL decoding and live laptop camera video frame capture.
+ */
+export async function decodeBarcodeFromCanvas(canvas: HTMLCanvasElement): Promise<string | null> {
+  const ctx = canvas.getContext("2d");
+  if (!ctx || !canvas.width || !canvas.height) return null;
+
+  // 1. Try native browser BarcodeDetector API if supported (Chrome/Edge)
+  if (typeof window !== "undefined" && "BarcodeDetector" in window) {
+    try {
+      const detector = new (window as any).BarcodeDetector({ formats: ["code_128"] });
+      const results = await detector.detect(canvas);
+      const text = results?.[0]?.rawValue?.trim();
+      if (text) return text.toUpperCase();
+    } catch {
+      // Fall through to pure-TS Code 128 decoder
+    }
+  }
+
+  // 2. Pure-TS Code 128 scanline decoder from RGBA pixel data
+  const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  return decodeCode128FromRgba(imageData.data, canvas.width, canvas.height);
+}
+
+/**
  * Loads an image URL in the browser and decodes its Code 128 barcode.
  * Uses native BarcodeDetector (if available) and pure-TS Code 128 scanline decoding.
  */
@@ -220,20 +245,5 @@ export async function decodeBarcodeFromImageUrl(imageUrl: string): Promise<strin
   if (!ctx) return null;
 
   ctx.drawImage(img, 0, 0, width, height);
-
-  // 1. Try native browser BarcodeDetector API if supported (Chrome/Edge)
-  if (typeof window !== "undefined" && "BarcodeDetector" in window) {
-    try {
-      const detector = new (window as any).BarcodeDetector({ formats: ["code_128"] });
-      const results = await detector.detect(canvas);
-      const text = results?.[0]?.rawValue?.trim();
-      if (text) return text.toUpperCase();
-    } catch {
-      // Fall through to pure-TS Code 128 decoder
-    }
-  }
-
-  // 2. Pure-TS Code 128 scanline decoder from RGBA pixel data
-  const imageData = ctx.getImageData(0, 0, width, height);
-  return decodeCode128FromRgba(imageData.data, width, height);
+  return decodeBarcodeFromCanvas(canvas);
 }

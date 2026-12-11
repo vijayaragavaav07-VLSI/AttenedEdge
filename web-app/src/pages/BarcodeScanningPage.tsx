@@ -1,11 +1,10 @@
-import React, { useEffect, useState } from "react";
-import { Camera, RefreshCw, ScanBarcode, Image as ImageIcon, ShieldCheck, AlertCircle } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Camera, RefreshCw, ScanBarcode, Image as ImageIcon, ShieldCheck, Video, VideoOff, Calendar } from "lucide-react";
 import { BarcodeDecodingStatus, BarcodeScanRecord, HardwareDevice, Student } from "../types";
 import { barcodeScanService } from "../services/barcodeScanService";
 import { studentService } from "../services/studentService";
 import { attendanceService } from "../services/attendanceService";
-import { decodeBarcodeFromImageUrl } from "../utils/webBarcodeDecoder";
-import { isSupabaseConfigured } from "../services/supabaseClient";
+import { decodeBarcodeFromCanvas, decodeBarcodeFromImageUrl } from "../utils/webBarcodeDecoder";
 import { Modal } from "../components/Modal";
 
 interface BarcodeScanningPageProps {
@@ -30,6 +29,7 @@ function getStatusBadgeClass(status: BarcodeDecodingStatus): string {
 }
 
 export const BarcodeScanningPage: React.FC<BarcodeScanningPageProps> = ({ onToast }) => {
+  const todayStr = attendanceService.getTodayString();
   const [scans, setScans] = useState<BarcodeScanRecord[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [camera, setCamera] = useState<HardwareDevice | null>(null);
@@ -37,6 +37,14 @@ export const BarcodeScanningPage: React.FC<BarcodeScanningPageProps> = ({ onToas
   const [decodingId, setDecodingId] = useState<string | null>(null);
   const [submittingId, setSubmittingId] = useState<string | null>(null);
   const [previewScan, setPreviewScan] = useState<BarcodeScanRecord | null>(null);
+  const [selectedDay, setSelectedDay] = useState<string>(todayStr);
+
+  // Laptop Camera State
+  const [isLaptopCamOpen, setIsLaptopCamOpen] = useState<boolean>(false);
+  const [camError, setCamError] = useState<string>("");
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const lastAutoRollRef = useRef<{ roll: string; ts: number } | null>(null);
 
   const decodeAndMarkPresent = async (
     scan: BarcodeScanRecord,
@@ -138,13 +146,12 @@ export const BarcodeScanningPage: React.FC<BarcodeScanningPageProps> = ({ onToas
     try {
       const [camData, scanRows, roster] = await Promise.all([
         barcodeScanService.getCameraStatus(),
-        barcodeScanService.getRecentScans(25),
+        barcodeScanService.getRecentScans(100),
         studentService.getStudents(),
       ]);
       setCamera(camData);
       setStudents(roster);
 
-      // Automatically decode any newly received scan images in the web browser and mark Present
       const processedScans = await Promise.all(
         scanRows.map(async (row) => {
           if (row.signedImageUrl && (!row.rollNumber || row.decodingStatus === "Image received")) {
@@ -154,6 +161,11 @@ export const BarcodeScanningPage: React.FC<BarcodeScanningPageProps> = ({ onToas
         })
       );
       setScans(processedScans);
+
+      // Keep selectedDay if it has scans, otherwise jump to latest scan day or today
+      if (processedScans.length > 0 && !processedScans.some((s) => s.scanDate === selectedDay)) {
+        setSelectedDay(processedScans[0].scanDate);
+      }
     } catch (err: any) {
       onToast(err?.message || "Failed to load barcode scan history.", "bad");
     } finally {
@@ -163,45 +175,204 @@ export const BarcodeScanningPage: React.FC<BarcodeScanningPageProps> = ({ onToas
 
   useEffect(() => {
     loadData();
+    return () => {
+      stopLaptopCamera();
+    };
   }, []);
 
-  const latest = scans[0] || null;
+  // Laptop Camera Controls
+  const stopLaptopCamera = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setIsLaptopCamOpen(false);
+  };
+
+  const startLaptopCamera = async () => {
+    setCamError("");
+    if (!navigator.mediaDevices?.getUserMedia) {
+      const msg = "Laptop camera API is not supported in this browser or requires HTTPS.";
+      setCamError(msg);
+      onToast(msg, "bad");
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "environment", width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      setIsLaptopCamOpen(true);
+      setTimeout(() => {
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          videoRef.current.play().catch(() => {});
+        }
+      }, 50);
+    } catch (err: any) {
+      const msg = err?.message || "Camera permission denied or no webcam found.";
+      setCamError(msg);
+      onToast(msg, "bad");
+    }
+  };
+
+  const captureFromLaptopCamera = async (manual = true) => {
+    const video = videoRef.current;
+    if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+      if (manual) onToast("Camera frame is not ready yet.", "warn");
+      return;
+    }
+
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const decoded = await decodeBarcodeFromCanvas(canvas);
+
+    if (!decoded) {
+      if (manual) onToast("No Code 128 barcode detected in camera frame. Hold steady and try again.", "warn");
+      return;
+    }
+
+    // Cooldown for auto-scan so the same card doesn't spam captures every 400ms
+    const nowMs = Date.now();
+    if (!manual && lastAutoRollRef.current?.roll === decoded && nowMs - lastAutoRollRef.current.ts < 4000) {
+      return;
+    }
+    lastAutoRollRef.current = { roll: decoded, ts: nowMs };
+
+    const scanDate = attendanceService.getTodayString();
+    const scanTime = attendanceService.getCurrentTimeString();
+    const scanTimestamp = new Date().toISOString();
+    const scanId = `LAPTOP-${scanDate}-${Date.now()}`;
+    const capturedDataUrl = canvas.toDataURL("image/jpeg", 0.85);
+
+    const matched = students.find(
+      (s) => s.rollNumber.toUpperCase() === decoded.toUpperCase() && s.isActive
+    );
+
+    let processingStatus = "Unknown student roll number";
+    let decodingStatus: BarcodeDecodingStatus = "Invalid barcode";
+    let approvalStatus: "Pending" | "Approved" | "Rejected" = "Rejected";
+
+    if (matched) {
+      const existing = await attendanceService.getRecordsForDate(scanDate);
+      const alreadyPresent = Boolean(existing[matched.rollNumber]);
+      if (!alreadyPresent) {
+        await attendanceService.saveRecord({
+          id: scanId,
+          sessionId: scanId,
+          studentId: matched.id,
+          rollNumber: matched.rollNumber,
+          studentName: matched.name,
+          semesterId: "sem-4",
+          date: scanDate,
+          scanTime,
+          scanTimestamp,
+          flipFlopBit: 1,
+          hardwareSource: "esp32_cam",
+          captureId: 0,
+          fsmStatusCode: 4,
+        });
+        processingStatus = "Present (Laptop Camera Recorded)";
+        onToast(`Laptop Camera: ${matched.rollNumber} (${matched.name}) marked Present!`, "ok");
+      } else {
+        processingStatus = "Present (Already recorded today)";
+        onToast(`${matched.rollNumber} (${matched.name}) is already marked Present today.`, "info");
+      }
+      decodingStatus = "Student verified";
+      approvalStatus = "Approved";
+    } else {
+      onToast(`Decoded '${decoded}', not found in 63-student roster.`, "warn");
+    }
+
+    const newScan: BarcodeScanRecord = {
+      id: scanId,
+      scanId,
+      studentId: matched?.id || null,
+      rollNumber: matched?.rollNumber || decoded,
+      studentName: matched?.name || null,
+      imagePath: `local/${scanDate}/${scanId}.jpg`,
+      signedImageUrl: capturedDataUrl,
+      scanDate,
+      scanTime,
+      scanTimestamp,
+      barcodeFormat: "Code 128",
+      decodingStatus,
+      deviceId: "LAPTOP-CAMERA",
+      processingStatus,
+      approvalStatus,
+    };
+
+    barcodeScanService.saveLocalScan(newScan);
+    setSelectedDay(scanDate);
+    setScans((prev) => [newScan, ...prev]);
+  };
+
+  // Continuous auto-scan loop while laptop camera is open
+  useEffect(() => {
+    if (!isLaptopCamOpen) return;
+    const interval = setInterval(() => {
+      captureFromLaptopCamera(false);
+    }, 450);
+    return () => clearInterval(interval);
+  }, [isLaptopCamOpen, students]);
+
+  // Day-by-Day grouping
+  const dayCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const s of scans) {
+      counts[s.scanDate] = (counts[s.scanDate] || 0) + 1;
+    }
+    if (!counts[todayStr]) counts[todayStr] = 0;
+    return counts;
+  }, [scans, todayStr]);
+
+  const availableDays = useMemo(
+    () => Object.keys(dayCounts).sort((a, b) => b.localeCompare(a)),
+    [dayCounts]
+  );
+
+  const dayScans = useMemo(
+    () => scans.filter((s) => s.scanDate === selectedDay),
+    [scans, selectedDay]
+  );
+
+  const latest = dayScans[0] || null;
   const currentScannerStatus: BarcodeDecodingStatus = latest
     ? latest.decodingStatus
     : "Waiting for camera";
 
-  const isCameraConnected = camera?.status === "Connected";
+  const isCameraConnected = camera?.status === "Connected" || isLaptopCamOpen;
 
   return (
     <>
-      {!isSupabaseConfigured && (
-        <div className="notice" style={{ marginBottom: "16px" }}>
-          <AlertCircle size={18} />
-          <div>
-            <b>Supabase Cloud Required for Live Barcode Ingestion</b>
-            <br />
-            Configure Supabase credentials to receive ESP32-CAM uploads, view signed Storage images, and inspect live scan history.
-          </div>
-        </div>
-      )}
-
       <div className="grid g3" style={{ marginBottom: "16px" }}>
         <section className="card">
           <div className="row spread" style={{ marginBottom: "8px" }}>
-            <span className="label">ESP32-CAM Status</span>
+            <span className="label">Camera Status</span>
             <span className={`badge ${isCameraConnected ? "ok" : "muted"}`}>
               <Camera size={13} />
-              {camera ? camera.status : "Waiting for camera"}
+              {isLaptopCamOpen ? "Laptop Camera Active" : camera ? camera.status : "Waiting for camera"}
             </span>
           </div>
           <div className="small">
-            <b>Device:</b> {camera?.deviceId || "ESP32CAM-GATE-01"}
+            <b>Device:</b> {isLaptopCamOpen ? "LAPTOP-CAMERA" : camera?.deviceId || "ESP32CAM-GATE-01"}
           </div>
           <div className="muted tiny" style={{ marginTop: "4px" }}>
-            Format: RGB565 (320 × 240) → 24-bit BMP
-            {camera?.lastHeartbeat
-              ? ` · Last heartbeat: ${new Date(camera.lastHeartbeat).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" })} IST`
-              : ""}
+            {isLaptopCamOpen
+              ? "Live browser Code 128 scanning active"
+              : camera?.lastHeartbeat
+              ? `Last heartbeat: ${new Date(camera.lastHeartbeat).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" })} IST`
+              : "ESP32-CAM or Laptop Camera supported"}
           </div>
         </section>
 
@@ -214,18 +385,18 @@ export const BarcodeScanningPage: React.FC<BarcodeScanningPageProps> = ({ onToas
             </span>
           </div>
           <div className="small">
-            <b>Decoder:</b> Code 128 (Server-side)
+            <b>Decoder:</b> Code 128 (Web + Server)
           </div>
           <div className="muted tiny" style={{ marginTop: "4px" }}>
             {latest
-              ? `Last scan: ${latest.processingStatus}`
-              : "Awaiting authenticated frame upload from ESP32-CAM."}
+              ? `Selected day (${selectedDay}): ${latest.processingStatus}`
+              : `No scans recorded for ${selectedDay}.`}
           </div>
         </section>
 
         <section className="card">
           <div className="row spread" style={{ marginBottom: "8px" }}>
-            <span className="label">Storage & Attendance Gate</span>
+            <span className="label">Day-by-Day Storage</span>
             <span className="badge ok">
               <ShieldCheck size={13} />
               Private Bucket
@@ -235,14 +406,102 @@ export const BarcodeScanningPage: React.FC<BarcodeScanningPageProps> = ({ onToas
             <b>Bucket:</b> <code>attendance-barcode-images</code>
           </div>
           <div className="muted tiny" style={{ marginTop: "4px" }}>
-            Window: 08:00–08:35 IST · Faculty signed URLs only
+            Scans are grouped &amp; stored separately per day ({availableDays.length} days)
           </div>
         </section>
       </div>
 
+      {/* Laptop Camera Scanner Panel */}
       <section className="card" style={{ marginBottom: "16px" }}>
         <div className="card-h">
-          <h2>Latest Captured Barcode Scan</h2>
+          <h2>Laptop Camera Barcode Scanner</h2>
+          <div className="row" style={{ gap: "8px" }}>
+            {!isLaptopCamOpen ? (
+              <button className="btn btn-primary btn-sm" onClick={startLaptopCamera}>
+                <Video size={15} /> Start Laptop Camera
+              </button>
+            ) : (
+              <>
+                <button className="btn btn-primary btn-sm" onClick={() => captureFromLaptopCamera(true)}>
+                  <ScanBarcode size={15} /> Capture &amp; Scan
+                </button>
+                <button className="btn btn-danger btn-sm" onClick={stopLaptopCamera}>
+                  <VideoOff size={15} /> Stop Camera
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {camError && (
+          <div className="notice" style={{ marginBottom: "12px" }}>
+            {camError}
+          </div>
+        )}
+
+        {isLaptopCamOpen ? (
+          <div className="grid g2">
+            <div>
+              <video
+                ref={videoRef}
+                playsInline
+                muted
+                style={{
+                  width: "100%",
+                  maxWidth: "420px",
+                  borderRadius: "10px",
+                  border: "1px solid var(--line)",
+                  background: "#000",
+                  display: "block",
+                }}
+              />
+            </div>
+            <div className="stack">
+              <div className="small">
+                <b>Auto-Scan Active:</b> Hold a student&apos;s Code 128 ID barcode in front of your laptop camera.
+              </div>
+              <div className="muted small">
+                When decoded, the image is saved under today&apos;s date (<b>{todayStr}</b>) and the student is automatically marked <b>Present</b>.
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="muted small">
+            Click <b>Start Laptop Camera</b> to scan Code 128 student barcodes directly using your laptop webcam and save captures to today&apos;s date ({todayStr}).
+          </div>
+        )}
+      </section>
+
+      {/* Day Selector */}
+      <section className="card" style={{ marginBottom: "16px" }}>
+        <div className="card-h">
+          <h2><Calendar size={17} style={{ verticalAlign: "text-bottom", marginRight: "6px" }} />Browse Scans by Day</h2>
+          <input
+            type="date"
+            className="input"
+            style={{ width: "auto", minHeight: "34px", padding: "4px 10px" }}
+            value={selectedDay}
+            onChange={(e) => setSelectedDay(e.target.value)}
+            aria-label="Select scan date"
+          />
+        </div>
+        <div className="row" style={{ gap: "8px", flexWrap: "wrap" }}>
+          {availableDays.map((day) => (
+            <button
+              key={day}
+              type="button"
+              className={`btn btn-sm ${selectedDay === day ? "btn-primary" : ""}`}
+              onClick={() => setSelectedDay(day)}
+            >
+              {day} ({dayCounts[day]})
+            </button>
+          ))}
+        </div>
+      </section>
+
+      <section className="card" style={{ marginBottom: "16px" }}>
+        <div className="card-h">
+          <h2>Latest Captured Barcode Scan ({selectedDay})</h2>
           <button className="btn btn-sm" onClick={loadData} disabled={loading}>
             <RefreshCw size={14} /> {loading ? "Refreshing..." : "Refresh"}
           </button>
@@ -355,25 +614,25 @@ export const BarcodeScanningPage: React.FC<BarcodeScanningPageProps> = ({ onToas
               <dt>Barcode Format</dt>
               <dd>{latest.barcodeFormat}</dd>
 
-              <dt>Scan ID</dt>
-              <dd className="mono">{latest.scanId}</dd>
+              <dt>Source Device</dt>
+              <dd>{latest.deviceId}</dd>
             </dl>
           </div>
         ) : (
           <div className="empty">
-            <b>Waiting for camera — No barcode scans recorded yet</b>
-            Captured Code 128 images uploaded by the ESP32-CAM will appear here with student verification details.
+            <b>No barcode scans recorded for {selectedDay}</b>
+            Click another day above or scan using your laptop camera / ESP32-CAM.
           </div>
         )}
       </section>
 
       <section className="card">
         <div className="card-h">
-          <h2>Recent Barcode Scan History</h2>
-          <span className="label">{scans.length} scans</span>
+          <h2>Barcode Scan History — {selectedDay}</h2>
+          <span className="label">{dayScans.length} scans</span>
         </div>
 
-        {scans.length > 0 ? (
+        {dayScans.length > 0 ? (
           <div className="tbl-wrap">
             <table>
               <thead>
@@ -390,7 +649,7 @@ export const BarcodeScanningPage: React.FC<BarcodeScanningPageProps> = ({ onToas
                 </tr>
               </thead>
               <tbody>
-                {scans.map((scan) => (
+                {dayScans.map((scan) => (
                   <tr key={scan.id}>
                     <td>
                       {scan.signedImageUrl ? (
@@ -464,8 +723,8 @@ export const BarcodeScanningPage: React.FC<BarcodeScanningPageProps> = ({ onToas
           </div>
         ) : (
           <div className="empty">
-            <b>No scan history available</b>
-            Scan records are stored in <code>barcode_scans</code> with private images in <code>attendance-barcode-images</code>.
+            <b>No scan history for {selectedDay}</b>
+            Scans captured on this date will appear here when selected.
           </div>
         )}
       </section>

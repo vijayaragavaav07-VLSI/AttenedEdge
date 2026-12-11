@@ -2,8 +2,40 @@ import { BarcodeScanRecord, HardwareDevice } from "../types";
 import { isSupabaseConfigured, supabase } from "./supabaseClient";
 
 const BARCODE_BUCKET = "attendance-barcode-images";
+const LOCAL_SCANS_KEY = "attendedge_barcode_scans_v1";
+
+function loadLocalScansMap(): Record<string, BarcodeScanRecord[]> {
+  try {
+    const raw = localStorage.getItem(LOCAL_SCANS_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
 
 export const barcodeScanService = {
+  getLocalScans(): BarcodeScanRecord[] {
+    const byDate = loadLocalScansMap();
+    return Object.values(byDate).flat();
+  },
+
+  saveLocalScan(scan: BarcodeScanRecord): void {
+    const byDate = loadLocalScansMap();
+    const list = byDate[scan.scanDate] || [];
+    // Keep newest first, avoid duplicate scanId on the same day
+    const filtered = list.filter((s) => s.scanId !== scan.scanId);
+    byDate[scan.scanDate] = [scan, ...filtered];
+    try {
+      localStorage.setItem(LOCAL_SCANS_KEY, JSON.stringify(byDate));
+    } catch {
+      // If localStorage quota is tight, trim oldest days
+      const dates = Object.keys(byDate).sort();
+      if (dates.length > 1) {
+        delete byDate[dates[0]];
+        localStorage.setItem(LOCAL_SCANS_KEY, JSON.stringify(byDate));
+      }
+    }
+  },
   async getCameraStatus(): Promise<HardwareDevice | null> {
     if (!isSupabaseConfigured) return null;
 
@@ -30,8 +62,9 @@ export const barcodeScanService = {
     };
   },
 
-  async getRecentScans(limit = 25): Promise<BarcodeScanRecord[]> {
-    if (!isSupabaseConfigured) return [];
+  async getRecentScans(limit = 100): Promise<BarcodeScanRecord[]> {
+    const localScans = this.getLocalScans();
+    if (!isSupabaseConfigured) return localScans;
 
     const { data, error } = await supabase
       .from("barcode_scans")
@@ -40,10 +73,11 @@ export const barcodeScanService = {
       .limit(limit);
 
     if (error) {
+      if (localScans.length > 0) return localScans;
       throw new Error(`Failed to load barcode scans: ${error.message}`);
     }
 
-    if (!data || data.length === 0) return [];
+    if (!data || data.length === 0) return localScans;
 
     const paths = data.map((row: any) => row.image_path).filter(Boolean);
     const signedUrlMap: Record<string, string> = {};
@@ -62,7 +96,7 @@ export const barcodeScanService = {
       }
     }
 
-    return data.map((row: any) => ({
+    const remoteScans: BarcodeScanRecord[] = data.map((row: any) => ({
       id: row.id,
       scanId: row.scan_id,
       studentId: row.student_id,
@@ -84,6 +118,10 @@ export const barcodeScanService = {
       attendanceRecordId: row.attendance_record_id,
       errorMessage: row.error_message,
     }));
+
+    const seenIds = new Set(remoteScans.map((s) => s.scanId));
+    const merged = [...remoteScans, ...localScans.filter((s) => !seenIds.has(s.scanId))];
+    return merged.sort((a, b) => b.scanTimestamp.localeCompare(a.scanTimestamp));
   },
 
   async reviewScan(
