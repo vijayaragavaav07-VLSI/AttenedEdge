@@ -113,8 +113,10 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
 
   const endpoints = useMemo(
     () => resolveEsp32Endpoints(config),
-    [config.baseUrl, config.proxyBaseUrl, config.useProxy]
+    [config.baseUrl, config.proxyBaseUrl, config.gatewayToken, config.useProxy]
   );
+
+  const safeDisplayUrl = (url: string) => url.replace(/([?&]token=)[^&]+/i, "$1***");
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -620,14 +622,26 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
             </div>
 
             <div>
-              <label className="label" htmlFor="esp32-proxy-url">HTTPS Proxy / Bridge URL</label>
+              <label className="label" htmlFor="esp32-proxy-url">HTTPS Gateway / Proxy URL</label>
               <input
                 id="esp32-proxy-url"
                 className="input"
                 type="text"
                 value={config.proxyBaseUrl}
                 onChange={(e) => setConfig({ ...config, proxyBaseUrl: e.target.value })}
-                placeholder="/api/esp32-proxy"
+                placeholder="/api/esp32-proxy or https://....trycloudflare.com"
+              />
+            </div>
+
+            <div>
+              <label className="label" htmlFor="esp32-gateway-token">Gateway Token (Prototype)</label>
+              <input
+                id="esp32-gateway-token"
+                className="input"
+                type="password"
+                value={config.gatewayToken || ""}
+                onChange={(e) => setConfig({ ...config, gatewayToken: e.target.value })}
+                placeholder="Optional gateway token"
               />
             </div>
           </div>
@@ -715,7 +729,7 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
               <b>Automatic Code 128 Detection Active:</b> Point a student&apos;s barcode at the ESP32-CAM lens. Frames are scanned every <b>{config.scanIntervalMs}ms</b> with a <b>{(config.cooldownMs / 1000).toFixed(1)}s</b> per-student cooldown.
             </div>
             <div className="muted tiny">
-              Stream: <code>{endpoints.streamUrl}</code> · Capture: <code>{endpoints.captureUrl}</code>
+              Stream: <code>{safeDisplayUrl(endpoints.streamUrl)}</code> · Capture: <code>{safeDisplayUrl(endpoints.captureUrl)}</code>
             </div>
 
             {lastResult ? (
@@ -760,7 +774,7 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
         </div>
       ) : (
         <div className="muted small">
-          Click <b>Start Camera</b> to connect to your AI Thinker ESP32-CAM MJPEG stream (<code>{endpoints.streamUrl}</code>) and automatically detect student Code 128 barcodes.
+          Click <b>Start Camera</b> to connect to your AI Thinker ESP32-CAM MJPEG stream (<code>{safeDisplayUrl(endpoints.streamUrl)}</code>) and automatically detect student Code 128 barcodes.
         </div>
       )}
 

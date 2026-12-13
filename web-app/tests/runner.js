@@ -636,6 +636,21 @@ assert(
   "esp32CamService routes via HTTPS proxy when useProxy=true"
 );
 
+// 14b-2: External HTTPS Gateway URL resolves /health, /capture, /stream with optional prototype token on stream
+const gatewayEndpoints = esp32Svc.resolveEsp32Endpoints({
+  ...esp32Svc.DEFAULT_ESP32_CONFIG,
+  proxyBaseUrl: "https://demo-tunnel.trycloudflare.com",
+  gatewayToken: "secret-tok-123",
+  useProxy: true,
+});
+assert(
+  gatewayEndpoints.streamUrl === "https://demo-tunnel.trycloudflare.com/stream?token=secret-tok-123" &&
+  gatewayEndpoints.captureUrl === "https://demo-tunnel.trycloudflare.com/capture" &&
+  gatewayEndpoints.healthUrl === "https://demo-tunnel.trycloudflare.com/health" &&
+  gatewayEndpoints.mixedContentRisk === false,
+  "esp32CamService routes via external HTTPS camera gateway with token support"
+);
+
 // 14c: BarcodeScanningPage supports all 3 camera sources and shares processCapturedBarcode
 assert(
   barcodePageSrc.includes("Laptop Camera") &&

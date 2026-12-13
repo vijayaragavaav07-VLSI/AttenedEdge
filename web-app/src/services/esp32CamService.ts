@@ -4,7 +4,8 @@
 
 export interface Esp32CamConfig {
   baseUrl: string; // e.g. http://192.168.1.100 or https://cam-tunnel.example.com
-  proxyBaseUrl: string; // e.g. /api/esp32-proxy or custom HTTPS bridge URL
+  proxyBaseUrl: string; // e.g. /api/esp32-proxy or https://<tunnel>.trycloudflare.com
+  gatewayToken?: string; // Optional bearer/query token for HTTPS camera gateway
   useProxy: boolean;
   cooldownMs: number;
   scanIntervalMs: number;
@@ -41,7 +42,8 @@ function getEnvString(key: string, fallback: string): string {
 export const DEFAULT_ESP32_CONFIG: Esp32CamConfig = {
   baseUrl: getEnvString("VITE_ESP32_CAM_URL", "http://192.168.1.100"),
   proxyBaseUrl: getEnvString("VITE_ESP32_CAM_PROXY_URL", "/api/esp32-proxy"),
-  useProxy: false,
+  gatewayToken: getEnvString("VITE_ESP32_GATEWAY_TOKEN", ""),
+  useProxy: getEnvString("VITE_ESP32_CAM_USE_PROXY", "false").toLowerCase() === "true",
   cooldownMs: 5000,
   scanIntervalMs: 450,
   autoReconnect: true,
@@ -85,6 +87,19 @@ export function resolveEsp32Endpoints(config: Esp32CamConfig): ResolvedEsp32Endp
 
   if (config.useProxy) {
     const proxyBase = (config.proxyBaseUrl || "/api/esp32-proxy").trim().replace(/\/+$/, "");
+    const isExternalGateway = /^https?:\/\//i.test(proxyBase);
+    if (isExternalGateway) {
+      const token = (config.gatewayToken || "").trim();
+      const streamTokenQuery = token ? `?token=${encodeURIComponent(token)}` : "";
+      return {
+        streamUrl: `${proxyBase}/stream${streamTokenQuery}`,
+        captureUrl: `${proxyBase}/capture`,
+        healthUrl: `${proxyBase}/health`,
+        displayIp: `${displayIp} (via HTTPS Gateway)`,
+        mixedContentRisk: isMixedContentBlocked(proxyBase),
+      };
+    }
+
     const sep = proxyBase.includes("?") ? "&" : "?";
     return {
       streamUrl: `${proxyBase}${sep}endpoint=stream`,
@@ -173,17 +188,29 @@ export const esp32CamService = {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const start = performance.now();
+    const headers: Record<string, string> = {};
+    if (config.useProxy && config.gatewayToken?.trim()) {
+      headers["Authorization"] = `Bearer ${config.gatewayToken.trim()}`;
+    }
 
     try {
       const res = await fetch(endpoints.healthUrl, {
         method: "GET",
         mode: "cors",
         cache: "no-store",
+        headers,
         signal: controller.signal,
       });
       const latencyMs = Math.round(performance.now() - start);
 
       if (!res.ok) {
+        let gatewayError = `Health endpoint returned HTTP ${res.status}`;
+        try {
+          const errBody = await res.json();
+          if (errBody?.error) gatewayError = String(errBody.error);
+        } catch {
+          // Ignore non-JSON error body
+        }
         return {
           cameraOnline: false,
           controllerOnline: false,
@@ -193,7 +220,7 @@ export const esp32CamService = {
           controllerBoard: "ESP32 DevKit USB Type-C",
           latencyMs,
           checkedAt,
-          error: `Health endpoint returned HTTP ${res.status}`,
+          error: gatewayError,
         };
       }
 
@@ -262,12 +289,18 @@ export const esp32CamService = {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
+    const headers: Record<string, string> = {};
+    if (config.useProxy && config.gatewayToken?.trim()) {
+      headers["Authorization"] = `Bearer ${config.gatewayToken.trim()}`;
+    }
+
     try {
       const sep = endpoints.captureUrl.includes("?") ? "&" : "?";
       const res = await fetch(`${endpoints.captureUrl}${sep}t=${Date.now()}`, {
         method: "GET",
         mode: "cors",
         cache: "no-store",
+        headers,
         signal: controller.signal,
       });
       if (!res.ok) {
