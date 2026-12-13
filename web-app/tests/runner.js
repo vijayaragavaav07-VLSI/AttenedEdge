@@ -581,6 +581,28 @@ const webDecoder = await import("../src/utils/webBarcodeDecoder.ts");
 const decodedFromRgba = webDecoder.decodeCode128FromRgba(convertedValid.rgba, 320, 240);
 assert(decodedFromRgba === "25EV057", `webBarcodeDecoder.decodeCode128FromRgba decodes '25EV057' directly from browser RGBA pixels (got '${decodedFromRgba}')`);
 
+// 13j: Inverted polarity & low-contrast RGBA decoding
+const invertedRgba = new Uint8ClampedArray(convertedValid.rgba.length);
+for (let i = 0; i < convertedValid.rgba.length; i += 4) {
+  invertedRgba[i] = 255 - convertedValid.rgba[i];
+  invertedRgba[i + 1] = 255 - convertedValid.rgba[i + 1];
+  invertedRgba[i + 2] = 255 - convertedValid.rgba[i + 2];
+  invertedRgba[i + 3] = 255;
+}
+const decodedInverted = webDecoder.decodeCode128FromRgba(invertedRgba, 320, 240);
+assert(decodedInverted === "25EV057", `webBarcodeDecoder.decodeCode128FromRgba decodes inverted '25EV057' (got '${decodedInverted}')`);
+
+const lowContrastRgba = new Uint8ClampedArray(convertedValid.rgba.length);
+for (let i = 0; i < convertedValid.rgba.length; i += 4) {
+  const lum = Math.round(125 + (convertedValid.rgba[i] / 255) * 20);
+  lowContrastRgba[i] = lum;
+  lowContrastRgba[i + 1] = lum;
+  lowContrastRgba[i + 2] = lum;
+  lowContrastRgba[i + 3] = 255;
+}
+const decodedLowContrast = webDecoder.decodeCode128FromRgba(lowContrastRgba, 320, 240);
+assert(decodedLowContrast === "25EV057", `webBarcodeDecoder.decodeCode128FromRgba decodes ultra-low-contrast '25EV057' (got '${decodedLowContrast}')`);
+
 console.log("\n--- Test 14: ESP32-CAM Live Scanner, Auto-Detection & DevKit Integration ---");
 const esp32Svc = await import("../src/services/esp32CamService.ts");
 const esp32ScannerSrc = fs.readFileSync(path.join(testsDir, "../src/components/Esp32CamScanner.tsx"), "utf8");
@@ -633,6 +655,15 @@ assert(
   esp32ScannerSrc.includes("Start Camera") &&
   esp32ScannerSrc.includes("Stop Camera"),
   "Esp32CamScanner implements automatic Code 128 detection, timer cleanup on Stop Camera, live /health display, and auto-reconnect"
+);
+
+// 14d-2: Esp32CamScanner renders MJPEG stream via native <img> without crossOrigin="anonymous" or Stream Error masking
+assert(
+  esp32ScannerSrc.includes("src={endpoints.streamUrl}") &&
+  !esp32ScannerSrc.includes('crossOrigin="anonymous"') &&
+  esp32ScannerSrc.includes('"Stream Error"') &&
+  esp32ScannerSrc.includes("MAX_RECONNECT_ATTEMPTS"),
+  "Esp32CamScanner renders MJPEG stream directly on <img> without crossOrigin CORS blocking and reports genuine stream errors"
 );
 
 // 14e: Per-student cooldown blocks same student within cooldownMs but allows different student immediately

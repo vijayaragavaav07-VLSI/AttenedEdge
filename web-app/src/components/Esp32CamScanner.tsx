@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Wifi,
   WifiOff,
@@ -32,7 +32,15 @@ interface Esp32CamScannerProps {
   onToast: (msg: string, type: "ok" | "warn" | "bad" | "info") => void;
 }
 
-type ConnectionState = "Disconnected" | "Connecting" | "Connected" | "Reconnecting" | "HTTPS Blocked";
+type ConnectionState =
+  | "Disconnected"
+  | "Connecting"
+  | "Connected"
+  | "Reconnecting"
+  | "Stream Error"
+  | "HTTPS Blocked";
+
+const MAX_RECONNECT_ATTEMPTS = 5;
 type ScanningState =
   | "Idle"
   | "Monitoring Stream"
@@ -72,14 +80,41 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
   } | null>(null);
 
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const scanCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const isProcessingRef = useRef<boolean>(false);
+  const isFetchingFrameRef = useRef<boolean>(false);
   const isMountedRef = useRef<boolean>(true);
+  const isStreamingRef = useRef<boolean>(false);
+  const connStateRef = useRef<ConnectionState>("Disconnected");
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectAttemptsRef = useRef<number>(0);
   const scanIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const cooldownMapRef = useRef<Map<string, number>>(new Map());
   const corsFallbackRef = useRef<boolean>(false);
 
-  const endpoints = resolveEsp32Endpoints(config);
+  const configRef = useRef<Esp32CamConfig>(config);
+  configRef.current = config;
+  const deviceIdRef = useRef<string>(health?.deviceId || "ESP32CAM-LIVE-01");
+  deviceIdRef.current = health?.deviceId || "ESP32CAM-LIVE-01";
+  const onBarcodeCapturedRef = useRef(onBarcodeCaptured);
+  onBarcodeCapturedRef.current = onBarcodeCaptured;
+  const onHealthUpdateRef = useRef(onHealthUpdate);
+  onHealthUpdateRef.current = onHealthUpdate;
+  const onToastRef = useRef(onToast);
+  onToastRef.current = onToast;
+
+  useEffect(() => {
+    isStreamingRef.current = isStreaming;
+  }, [isStreaming]);
+
+  useEffect(() => {
+    connStateRef.current = connState;
+  }, [connState]);
+
+  const endpoints = useMemo(
+    () => resolveEsp32Endpoints(config),
+    [config.baseUrl, config.proxyBaseUrl, config.useProxy]
+  );
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -109,7 +144,7 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
           setHealth(blockedStatus);
           setConnState("HTTPS Blocked");
           setStreamError(blockedStatus.error || "");
-          onHealthUpdate?.(blockedStatus);
+          onHealthUpdateRef.current?.(blockedStatus);
         }
         return blockedStatus;
       }
@@ -119,13 +154,17 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
         const status = await esp32CamService.checkHealth(cfg);
         if (!isMountedRef.current) return status;
         setHealth(status);
-        onHealthUpdate?.(status);
-        if (status.cameraOnline) {
-          setConnState("Connected");
-          setStreamError("");
-        } else {
-          setConnState("Disconnected");
-          setStreamError(status.error || `ESP32-CAM health check failed (${targetEndpoints.healthUrl}).`);
+        onHealthUpdateRef.current?.(status);
+        // Only reflect /health in connState when the live stream is not active;
+        // while streaming, connState must reflect actual stream status, not /health.
+        if (!isStreamingRef.current) {
+          if (status.cameraOnline) {
+            setConnState("Connected");
+            setStreamError("");
+          } else {
+            setConnState("Disconnected");
+            setStreamError(status.error || `ESP32-CAM health check failed (${targetEndpoints.healthUrl}).`);
+          }
         }
         return status;
       } finally {
@@ -134,7 +173,7 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
         }
       }
     },
-    [onHealthUpdate]
+    []
   );
 
   // Initial health check on mount
@@ -161,42 +200,49 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
     clearScanTimer();
     setStreamError("");
     corsFallbackRef.current = false;
+    reconnectAttemptsRef.current = 0;
 
-    const currentEndpoints = resolveEsp32Endpoints(config);
+    const currentConfig = configRef.current;
+    const currentEndpoints = resolveEsp32Endpoints(currentConfig);
     if (currentEndpoints.mixedContentRisk) {
       setConnState("HTTPS Blocked");
       setScanState("Idle");
       const msg =
         "HTTPS Mixed Content blocked: Vercel runs over HTTPS, so local HTTP ESP32-CAM streams require an HTTPS Tunnel/Proxy URL or local HTTP dev mode.";
       setStreamError(msg);
-      onToast(msg, "warn");
+      onToastRef.current(msg, "warn");
       return;
     }
 
     setConnState("Connecting");
-    const status = await runHealthCheck(config);
+    const status = await runHealthCheck(currentConfig);
     if (!isMountedRef.current) return;
     if (!status.cameraOnline) {
+      isStreamingRef.current = false;
       setIsStreaming(false);
+      setConnState("Disconnected");
       setScanState("Idle");
-      onToast(status.error || "ESP32-CAM /health check failed. Camera not started.", "bad");
+      onToastRef.current(status.error || "ESP32-CAM /health check failed. Camera not started.", "bad");
       return;
     }
 
+    isStreamingRef.current = true;
     setIsStreaming(true);
+    setConnState("Connecting");
     setScanState("Monitoring Stream");
-    setStreamNonce(Date.now());
-  }, [config, onToast, runHealthCheck]);
+    setStreamNonce((n) => n + 1);
+  }, [runHealthCheck]);
 
   const stopCamera = useCallback(() => {
     clearReconnectTimer();
     clearScanTimer();
+    isStreamingRef.current = false;
+    reconnectAttemptsRef.current = 0;
+    isProcessingRef.current = false;
+    isFetchingFrameRef.current = false;
     setIsStreaming(false);
     setScanState("Idle");
-    isProcessingRef.current = false;
-    if (imgRef.current) {
-      imgRef.current.src = "";
-    }
+    setStreamError("");
     setConnState((prev) => (prev === "HTTPS Blocked" ? prev : health?.cameraOnline ? "Connected" : "Disconnected"));
   }, [health?.cameraOnline]);
 
@@ -242,29 +288,58 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
   }, [config, onToast]);
 
   const scheduleReconnect = useCallback(() => {
-    if (!config.autoReconnect || !isStreaming || !isMountedRef.current) return;
-    clearReconnectTimer();
+    const currentConfig = configRef.current;
+    if (!currentConfig.autoReconnect || !isStreamingRef.current || !isMountedRef.current) return;
+    if (reconnectTimerRef.current) return;
+
+    reconnectAttemptsRef.current += 1;
+    if (reconnectAttemptsRef.current > MAX_RECONNECT_ATTEMPTS) {
+      const currentEndpoints = resolveEsp32Endpoints(currentConfig);
+      setConnState("Stream Error");
+      setScanState("Paused");
+      setStreamError(
+        `Live stream failed after ${MAX_RECONNECT_ATTEMPTS} reconnect attempts (${currentEndpoints.streamUrl}). Check ESP32-CAM power/Wi-Fi and click Start Camera to retry.`
+      );
+      return;
+    }
+
+    const delayMs = Math.min(
+      currentConfig.reconnectDelayMs * Math.pow(2, reconnectAttemptsRef.current - 1),
+      15000
+    );
     setConnState("Reconnecting");
     setScanState("Paused");
     reconnectTimerRef.current = setTimeout(() => {
-      if (!isMountedRef.current || !isStreaming) return;
-      setStreamNonce(Date.now());
-      runHealthCheck(config);
-    }, config.reconnectDelayMs);
-  }, [config, isStreaming, runHealthCheck]);
+      reconnectTimerRef.current = null;
+      if (!isMountedRef.current || !isStreamingRef.current) return;
+      setStreamNonce((n) => n + 1);
+    }, delayMs);
+  }, []);
 
   // Automatic frame processing loop
   useEffect(() => {
     if (!isStreaming) return;
 
     const processNextFrame = async () => {
-      if (!isMountedRef.current || !isStreaming || isProcessingRef.current) return;
+      if (
+        !isMountedRef.current ||
+        !isStreamingRef.current ||
+        isProcessingRef.current ||
+        isFetchingFrameRef.current
+      ) {
+        return;
+      }
 
       const img = imgRef.current;
       if (!img) return;
+      if (connStateRef.current !== "Connected" && img.naturalWidth === 0) return;
 
-      const canvas = document.createElement("canvas");
-      const ctx = canvas.getContext("2d");
+      const currentConfig = configRef.current;
+      if (!scanCanvasRef.current) {
+        scanCanvasRef.current = document.createElement("canvas");
+      }
+      const canvas = scanCanvasRef.current;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
       if (!ctx) return;
 
       let frameReady = false;
@@ -284,27 +359,30 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
       }
 
       if (!frameReady && corsFallbackRef.current) {
+        isFetchingFrameRef.current = true;
         try {
-          const capImg = await esp32CamService.fetchCaptureImage(config, 3000);
-          if (!isMountedRef.current || !isStreaming) return;
+          const capImg = await esp32CamService.fetchCaptureImage(currentConfig, 3000);
+          if (!isMountedRef.current || !isStreamingRef.current) return;
           canvas.width = capImg.naturalWidth || capImg.width;
           canvas.height = capImg.naturalHeight || capImg.height;
           ctx.drawImage(capImg, 0, 0, canvas.width, canvas.height);
           frameReady = true;
         } catch {
           return;
+        } finally {
+          isFetchingFrameRef.current = false;
         }
       }
 
       if (!frameReady) return;
 
       const decoded = await decodeBarcodeFromCanvas(canvas);
-      if (!decoded || !isMountedRef.current || !isStreaming) return;
+      if (!decoded || !isMountedRef.current || !isStreamingRef.current) return;
 
       const normalizedRoll = decoded.trim().toUpperCase();
       const now = Date.now();
       const lastSeen = cooldownMapRef.current.get(normalizedRoll) || 0;
-      if (now - lastSeen < config.cooldownMs) {
+      if (now - lastSeen < currentConfig.cooldownMs) {
         setScanState("Cooldown");
         return;
       }
@@ -318,10 +396,10 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
         const capturedDataUrl = canvas.toDataURL("image/jpeg", 0.9);
         setScanState("Processing Student");
 
-        const savedScan = await onBarcodeCaptured({
+        const savedScan = await onBarcodeCapturedRef.current({
           decodedRoll: normalizedRoll,
           capturedDataUrl,
-          deviceId: health?.deviceId || "ESP32CAM-LIVE-01",
+          deviceId: deviceIdRef.current,
         });
 
         if (isMountedRef.current) {
@@ -336,7 +414,7 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
         }
       } finally {
         isProcessingRef.current = false;
-        if (isMountedRef.current && isStreaming) {
+        if (isMountedRef.current && isStreamingRef.current) {
           setScanState("Monitoring Stream");
         }
       }
@@ -345,7 +423,7 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
     clearScanTimer();
     scanIntervalRef.current = setInterval(processNextFrame, config.scanIntervalMs);
     return () => clearScanTimer();
-  }, [isStreaming, config, health?.deviceId, onBarcodeCaptured]);
+  }, [isStreaming, config.scanIntervalMs]);
 
   const applyIpChange = (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -355,7 +433,10 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
     onToast(`ESP32-CAM IP updated to ${saved.baseUrl}`, "ok");
     runHealthCheck(saved);
     if (isStreaming) {
-      setStreamNonce(Date.now());
+      reconnectAttemptsRef.current = 0;
+      clearReconnectTimer();
+      setConnState("Connecting");
+      setStreamNonce((n) => n + 1);
     }
   };
 
@@ -368,20 +449,19 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
     onToast("ESP32-CAM configuration saved.", "ok");
     runHealthCheck(saved);
     if (isStreaming) {
-      setStreamNonce(Date.now());
+      reconnectAttemptsRef.current = 0;
+      clearReconnectTimer();
+      setConnState("Connecting");
+      setStreamNonce((n) => n + 1);
     }
   };
-
-  const streamSrc = isStreaming
-    ? `${endpoints.streamUrl}${endpoints.streamUrl.includes("?") ? "&" : "?"}t=${streamNonce}`
-    : "";
 
   const connBadgeClass =
     connState === "Connected"
       ? "ok"
       : connState === "Connecting" || connState === "Reconnecting"
       ? "warn"
-      : connState === "HTTPS Blocked"
+      : connState === "HTTPS Blocked" || connState === "Stream Error"
       ? "bad"
       : "muted";
 
@@ -585,21 +665,29 @@ export const Esp32CamScanner: React.FC<Esp32CamScannerProps> = ({
         <div className="grid g2">
           <div style={{ position: "relative" }}>
             <img
+              key={streamNonce}
               ref={imgRef}
-              src={streamSrc}
-              crossOrigin="anonymous"
+              src={endpoints.streamUrl}
               alt="ESP32-CAM Live Stream"
               onLoad={() => {
-                if (!isMountedRef.current) return;
+                if (!isMountedRef.current || !isStreamingRef.current) return;
+                clearReconnectTimer();
+                reconnectAttemptsRef.current = 0;
+                setConnState("Connected");
                 setStreamError("");
                 if (!isProcessingRef.current) setScanState("Monitoring Stream");
               }}
               onError={() => {
-                if (!isMountedRef.current || !isStreaming) return;
+                if (!isMountedRef.current || !isStreamingRef.current) return;
                 setStreamError(
-                  `Stream error on ${endpoints.streamUrl}. Ensure ESP32-CAM port 81 /stream is reachable on your network and CORS/Mixed Content is not blocking it.`
+                  `Stream error on ${endpoints.streamUrl}. Ensure ESP32-CAM port 81 /stream is reachable on your network and not blocked by firewall or Mixed Content.`
                 );
-                scheduleReconnect();
+                if (configRef.current.autoReconnect) {
+                  scheduleReconnect();
+                } else {
+                  setConnState("Stream Error");
+                  setScanState("Paused");
+                }
               }}
               style={{
                 width: "100%",

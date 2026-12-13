@@ -60,6 +60,8 @@ export const BarcodeScanningPage: React.FC<BarcodeScanningPageProps> = ({ semest
   const [isLaptopCamOpen, setIsLaptopCamOpen] = useState<boolean>(false);
   const [camError, setCamError] = useState<string>("");
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const laptopCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const isLaptopScanningRef = useRef<boolean>(false);
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lastAutoRollRef = useRef<{ roll: string; ts: number } | null>(null);
@@ -376,41 +378,50 @@ export const BarcodeScanningPage: React.FC<BarcodeScanningPageProps> = ({ semest
   };
 
   const captureFromLaptopCamera = async (manual = true) => {
+    if (!manual && isLaptopScanningRef.current) return;
     const video = videoRef.current;
     if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
       if (manual) onToast("Camera frame is not ready yet.", "warn");
       return;
     }
 
-    const canvas = document.createElement("canvas");
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    isLaptopScanningRef.current = true;
+    try {
+      if (!laptopCanvasRef.current) {
+        laptopCanvasRef.current = document.createElement("canvas");
+      }
+      const canvas = laptopCanvasRef.current;
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      if (!ctx) return;
 
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const decoded = await decodeBarcodeFromCanvas(canvas);
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const decoded = await decodeBarcodeFromCanvas(canvas);
 
-    if (!decoded) {
-      if (manual) onToast("No Code 128 barcode detected in camera frame. Hold steady and try again.", "warn");
-      return;
+      if (!decoded) {
+        if (manual) onToast("No Code 128 barcode detected in camera frame. Hold steady and try again.", "warn");
+        return;
+      }
+
+      // Cooldown for auto-scan so the same card doesn't spam captures every 450ms
+      const nowMs = Date.now();
+      if (!manual && lastAutoRollRef.current?.roll === decoded && nowMs - lastAutoRollRef.current.ts < 4000) {
+        return;
+      }
+      lastAutoRollRef.current = { roll: decoded, ts: nowMs };
+
+      const capturedDataUrl = canvas.toDataURL("image/jpeg", 0.85);
+      await processCapturedBarcode({
+        decodedRoll: decoded,
+        capturedDataUrl,
+        deviceId: "LAPTOP-CAMERA",
+        scanPrefix: "LAPTOP",
+        sourceLabel: "Laptop Camera",
+      });
+    } finally {
+      isLaptopScanningRef.current = false;
     }
-
-    // Cooldown for auto-scan so the same card doesn't spam captures every 450ms
-    const nowMs = Date.now();
-    if (!manual && lastAutoRollRef.current?.roll === decoded && nowMs - lastAutoRollRef.current.ts < 4000) {
-      return;
-    }
-    lastAutoRollRef.current = { roll: decoded, ts: nowMs };
-
-    const capturedDataUrl = canvas.toDataURL("image/jpeg", 0.85);
-    await processCapturedBarcode({
-      decodedRoll: decoded,
-      capturedDataUrl,
-      deviceId: "LAPTOP-CAMERA",
-      scanPrefix: "LAPTOP",
-      sourceLabel: "Laptop Camera",
-    });
   };
 
   // Upload Barcode Image from File Explorer
